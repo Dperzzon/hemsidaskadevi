@@ -14,6 +14,7 @@ param githubDeployPrincipalId = 'ee380faf-83af-489d-82bb-ea48eab13ad5'
 param enableBookingWrites = true
 // Utkorgen fÃ¶r adminmejl Ã¤r fortsatt avstÃ¤ngd.
 param enableMailOutbox = true
+param enableStandaloneQuotes = true
 param enableStripePayments = true
 param stripeMode = 'live'
 param stripeSwishEnabled = false
