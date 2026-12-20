@@ -649,20 +649,21 @@ function createTableAdminRepository(options = {}) {
         let etag = '*';
         if (current.status === 200 && current.json) {
           value = Number(current.json.value ?? 0) || 0;
-          etag = current.json['odata.etag'] ?? current.json.etag ?? '*';
+          etag = current.etag || current.json['odata.etag'] || current.json.etag || '*';
         } else if (current.status !== 404) {
           throw new Error(`Offertnumret kunde inte hämtas (${current.status})`);
         }
         const next = value + 1;
+        const exists = current.status === 200;
         const result = await request({
-          method: current.status === 200 ? 'PUT' : 'POST',
-          target: current.status === 200 ? rowTarget('quotecounter', rowKey) : '',
+          method: exists ? 'PUT' : 'POST',
+          target: exists ? rowTarget('quotecounter', rowKey) : '',
           body: {
             PartitionKey: 'quotecounter',
             RowKey: rowKey,
             value: next
           },
-          ifMatch: etag
+          ...(exists ? { ifMatch: etag } : {})
         });
         if ([200, 201, 204].includes(result.status)) {
           return `OFF-${year}-${String(next).padStart(3, '0')}`;

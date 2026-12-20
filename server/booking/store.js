@@ -1608,7 +1608,7 @@ function toOutboxEntity(record) {
     attachmentBlobName: record.attachmentBlobName ?? '',
     attachmentFilename: record.attachmentFilename ?? '',
     attachmentContentType: record.attachmentContentType ?? '',
-    'attachmentSize@odata.type': 'Edm.Int64',
+    'attachmentSize@odata.type': 'Edm.Int32',
     attachmentSize: Number(record.attachmentSize ?? 0),
     attachmentSha256: record.attachmentSha256 ?? '',
     dispatchEligible: record.dispatchEligible === true || record.dispatchEligible === 'true' ? 'true' : '',

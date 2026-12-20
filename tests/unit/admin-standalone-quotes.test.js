@@ -739,6 +739,7 @@ test('Table-adaptern lagrar offerter, versionssnapshots och unika offertnummer',
       }
     }
     if (method === 'POST') {
+      if (init.headers['If-Match']) return response(400, { error: 'If-Match is not allowed on insert' });
       const key = `${body.PartitionKey}|${body.RowKey}`;
       if (entities.has(key)) return response(409, { error: 'exists' });
       revision += 1;
