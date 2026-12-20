@@ -72,6 +72,21 @@ resource bookingsTable 'Microsoft.Storage/storageAccounts/tableServices/tables@2
   name: tableName
 }
 
+// Privat container för offert-PDF:er (Base64-text) med livscykelhantering.
+// Inga publika URL:er och ingen anonym läsning.
+resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' existing = {
+  parent: storageAccount
+  name: 'default'
+}
+
+resource quoteAttachmentsContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobService
+  name: 'quote-attachments'
+  properties: {
+    publicAccess: 'None'
+  }
+}
+
 // RBAC med minsta möjliga behörighet: dataplansrollen "Storage Table Data
 // Contributor", tilldelad på TABELLNIVÅ (endast den här tabellen — inte hela
 // kontot, inte management-plan).
@@ -97,6 +112,20 @@ resource logicAppTableContributor 'Microsoft.Authorization/roleAssignments@2022-
   scope: bookingsTable
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', tableDataContributorRoleId)
+    principalId: logicAppPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// Minsta möjliga läsbehörighet på den privata offertcontainern så att Logic
+// App kan hämta PDF-bilagan via managed identity (aldrig via publik URL).
+var blobDataReaderRoleId = '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1'
+
+resource logicAppBlobReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(logicAppPrincipalId)) {
+  name: guid(quoteAttachmentsContainer.id, 'logicapp-quote-attachment-reader')
+  scope: quoteAttachmentsContainer
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', blobDataReaderRoleId)
     principalId: logicAppPrincipalId
     principalType: 'ServicePrincipal'
   }

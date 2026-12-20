@@ -46,6 +46,7 @@ const required = [
   'server/admin/quotes/model.js',
   'server/admin/quotes/service.js',
   'server/admin/quotes/email.js',
+  'server/admin/quotes/attachments.js',
   'server/admin/views/quotes.js',
   'server/admin/resend-delivery.js',
   'server/admin/public/admin.css',

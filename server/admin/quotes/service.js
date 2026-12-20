@@ -1,11 +1,13 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const { loadRules } = require('../../booking/rules');
-const { buildOutboxRecord } = require('../../booking/outbox');
+const { buildOutboxRecord, EMAIL_PATTERN } = require('../../booking/outbox');
 const { buildStandaloneQuoteModel, filenameFor, DOCUMENT_KINDS } = require('../documents/model');
 const { renderPdf } = require('../documents/pdf');
 const { todayKey } = require('../domain');
 const { buildQuoteEmail } = require('./email');
+const { sha256, validateAttachmentSize } = require('./attachments');
 const {
   QUOTE_STATUSES,
   QUOTE_TEMPLATE_VERSION,
@@ -74,14 +76,67 @@ function compactComputed(computed) {
   };
 }
 
+const DEFAULT_QUOTE_EMAIL_MESSAGE = [
+  'Hej!',
+  '',
+  'Tack för ert intresse för Skadevi Herrgård.',
+  '',
+  'Bifogat hittar ni vår offert med förslag och priser utifrån era önskemål.',
+  '',
+  'Hör gärna av er om ni har frågor eller vill justera något i upplägget.',
+  '',
+  'Vi hoppas få välkomna er till Skadevi Herrgård!',
+  '',
+  'Vänliga hälsningar,',
+  'Skadevi Herrgård'
+].join('\n');
+
 function defaultSubject(quoteNumber) {
   return `Er offert från Skadevi Herrgård – ${quoteNumber}`;
 }
 
 function defaultMessage(quoteData) {
-  return cleanText(quoteData.emailMessage, 4000) ||
-    cleanText(quoteData.intro, 4000) ||
-    'Tack för att ni kontaktade oss! Här kommer vårt offertförslag från Skadevi Herrgård.';
+  return cleanText(quoteData.emailMessage, 4000) || DEFAULT_QUOTE_EMAIL_MESSAGE;
+}
+
+function recipientFor(quoteData, override) {
+  const value = cleanText(override, 320) || cleanText(quoteData.customer?.email, 320);
+  if (!value || !EMAIL_PATTERN.test(value)) {
+    throw new QuoteError(422, 'INVALID_RECIPIENT', 'Ange en giltig mottagaradress innan offerten skickas.', {
+      to: 'En giltig e-postadress krävs.'
+    });
+  }
+  return value;
+}
+
+function recipientHash(address) {
+  return crypto.createHash('sha256').update(String(address).toLowerCase()).digest('hex').slice(0, 10);
+}
+
+function outboxVersionOf(row) {
+  const match = /-v(\d+)-/i.exec(String(row?.idempotencyKey ?? row?.RowKey ?? ''));
+  return match ? Number(match[1]) : 0;
+}
+
+function isSameRecipient(row, recipient) {
+  return String(row?.mailTo ?? '').trim().toLowerCase() === String(recipient).trim().toLowerCase();
+}
+
+async function renderQuotePdfBuffer(quoteData, computed, options = {}) {
+  const model = buildStandaloneQuoteModel(quoteData, computed, {
+    now: options.now ?? new Date(),
+    terms: options.terms ?? '',
+    termsVersion: options.termsVersion ?? '',
+    templateVersion: options.templateVersion ?? QUOTE_TEMPLATE_VERSION,
+    availability: options.availability,
+    ...(options.draft !== undefined ? { draft: options.draft } : {})
+  });
+  const buffer = await renderPdf(model, { now: options.now });
+  return { model, buffer };
+}
+
+function attachmentBlobName(quoteNumber, version, hash) {
+  return `quotes/${quoteNumber}/v${version}-${hash.slice(0, 12)}.pdf.b64`;
 }
 
 function listItemFor(quote, now) {
@@ -561,46 +616,176 @@ async function sendQuote(repository, principal, quoteNumber, body = {}, options 
   if (options.outboxEnabled !== true) {
     throw new QuoteError(503, 'OUTBOX_DISABLED', 'Mejlutskick är inte aktiverat i denna miljö. Ingen offert har skickats.');
   }
+  const attachmentStore = options.attachments;
+  if (!attachmentStore || typeof attachmentStore.put !== 'function') {
+    throw new QuoteError(503, 'ATTACHMENT_STORE_UNAVAILABLE', 'Lagring för PDF-bilagor är inte konfigurerad. Inget mejl har skickats.');
+  }
   const now = options.now ?? new Date();
   const actor = actorOf(principal);
   const raw = await getQuoteRaw(repository, quoteNumber);
   const quote = raw.quote;
+  const recipient = recipientFor(quote, body.to);
+  const recipientMasked = maskEmail(recipient);
   const lastSentVersion = Number(quote.lastSentVersion || 0);
-  if (lastSentVersion > 0 && Number(quote.version || 1) <= lastSentVersion) {
-    throw new QuoteError(409, 'QUOTE_ALREADY_SENT', 'Offerten är redan skickad i denna version. Redigera offerten för att skapa en ny version.');
+  const workingVersion = Number(quote.version || 1);
+  const isNewVersion = lastSentVersion === 0 || workingVersion > lastSentVersion;
+  const version = isNewVersion ? workingVersion : lastSentVersion;
+
+  const existingOutbox = typeof repository.listOutbox === 'function'
+    ? await repository.listOutbox(quoteNumber).catch(() => [])
+    : [];
+  const duplicateRow = existingOutbox.find((row) => (
+    row.mailType === 'GUEST_QUOTE_SENT' &&
+    outboxVersionOf(row) === version &&
+    isSameRecipient(row, recipient)
+  ));
+  if (duplicateRow) {
+    const status = String(duplicateRow.status ?? '');
+    if (status === 'Misslyckad') {
+      throw new QuoteError(409, 'QUOTE_EMAIL_RETRY_PENDING', 'Mejlet är redan köat för denna version och mottagare och väntar på automatiskt återförsök. Ingen ny post skapades.');
+    }
+    if (status.startsWith('Kräver manuell kontroll')) {
+      throw new QuoteError(409, 'QUOTE_EMAIL_MANUAL_REVIEW', 'Tidigare utskick för denna version och mottagare kräver manuell kontroll. Kontrollera leveransen hos Resend innan ett nytt försök görs.');
+    }
+    throw new QuoteError(409, 'QUOTE_ALREADY_SENT', 'Offerten är redan skickad i denna version till samma mottagare. Redigera offerten för att skapa en ny version.');
   }
-  const computed = computeQuote(quote);
-  const rules = options.rules ?? await loadRules(options);
-  const validation = validateQuoteForSend(quote, computed, rules);
-  if (!validation.ok) {
-    throw new QuoteError(422, 'QUOTE_NOT_READY', 'Offerten är inte klar att skicka. Kontrollera markerade fält.', validation.fields);
-  }
-  const subject = cleanText(body.subject, 200) || defaultSubject(quoteNumber);
-  const message = cleanText(body.message, 4000) || defaultMessage(quote);
+
   const sentAt = now.toISOString();
-  const availability = await quoteAvailability(repository, quote, options);
-  const { snapshotQuote, snapshot } = buildSnapshot(
-    quote, computed, rules, subject, message, actor, sentAt, availability
-  );
-  assertSnapshotSize(snapshot);
-  const version = snapshotQuote.version;
-  let versionDuplicate = false;
-  if (typeof repository.saveQuoteVersion === 'function') {
-    const saved = await repository.saveQuoteVersion(quoteNumber, version, snapshot);
-    versionDuplicate = saved?.duplicate === true;
+  let computed;
+  let terms = '';
+  let termsVersion = '';
+  let templateVersion = QUOTE_TEMPLATE_VERSION;
+  let availability;
+  let snapshotQuote;
+  let snapshot;
+  let subject;
+  let message;
+
+  if (isNewVersion) {
+    computed = computeQuote(quote);
+    const rules = options.rules ?? await loadRules(options);
+    const validation = validateQuoteForSend(quote, computed, rules);
+    if (!validation.ok) {
+      throw new QuoteError(422, 'QUOTE_NOT_READY', 'Offerten är inte klar att skicka. Kontrollera markerade fält.', validation.fields);
+    }
+    subject = cleanText(body.subject, 200) || defaultSubject(quoteNumber);
+    message = cleanText(body.message, 4000) || defaultMessage(quote);
+    availability = await quoteAvailability(repository, quote, options);
+    const built = buildSnapshot(quote, computed, rules, {
+      subject,
+      message,
+      actor,
+      sentAt,
+      availability,
+      recipient,
+      version,
+      attachment: null
+    });
+    snapshotQuote = built.snapshotQuote;
+    snapshot = built.snapshot;
+    terms = snapshot.terms;
+    termsVersion = snapshot.termsVersion;
+    templateVersion = snapshot.templateVersion;
+  } else {
+    const existingSnapshot = typeof repository.getQuoteVersion === 'function'
+      ? await repository.getQuoteVersion(quoteNumber, version)
+      : null;
+    if (!existingSnapshot) {
+      throw new QuoteError(404, 'QUOTE_VERSION_NOT_FOUND', `Offertversion ${version} hittades inte.`);
+    }
+    snapshot = existingSnapshot;
+    snapshotQuote = {
+      ...existingSnapshot.quote,
+      sentTo: recipient,
+      sentToMasked: recipientMasked
+    };
+    computed = existingSnapshot.computed;
+    terms = existingSnapshot.terms ?? '';
+    termsVersion = existingSnapshot.termsVersion ?? '';
+    templateVersion = existingSnapshot.templateVersion ?? QUOTE_TEMPLATE_VERSION;
+    availability = existingSnapshot.availability;
+    subject = cleanText(body.subject, 200) || existingSnapshot.subject || defaultSubject(quoteNumber);
+    message = cleanText(body.message, 4000) || existingSnapshot.message || defaultMessage(quote);
+    snapshot = {
+      ...existingSnapshot,
+      quote: snapshotQuote,
+      recipient,
+      recipientMasked
+    };
   }
+
+  const attachmentFilename = filenameFor(DOCUMENT_KINDS.QUOTE, quoteNumber);
+  const rendered = await renderQuotePdfBuffer(snapshotQuote, computed, {
+    now,
+    terms,
+    termsVersion,
+    templateVersion,
+    availability,
+    draft: false
+  });
+  const pdfBuffer = rendered.buffer;
   const mail = buildQuoteEmail({
     quoteData: snapshotQuote,
-    computed: snapshot.computed,
-    terms: snapshot.terms,
-    termsVersion: snapshot.termsVersion,
+    computed,
+    terms,
+    termsVersion,
     subject,
     message,
-    now
+    recipient,
+    attachmentFilename
   });
-  const outboxKey = `outbox-quote-${quoteNumber}-v${version}-GUEST_QUOTE_SENT`;
+  validateAttachmentSize(pdfBuffer, mail);
+  const pdfHash = sha256(pdfBuffer);
+  const blobName = snapshot.attachment?.blobName || attachmentBlobName(quoteNumber, version, pdfHash);
+  let attachmentMeta;
+  try {
+    attachmentMeta = await attachmentStore.put(blobName, pdfBuffer, {
+      filename: attachmentFilename,
+      contentType: 'application/pdf'
+    });
+  } catch (error) {
+    throw new QuoteError(error.status ?? 502, error.code ?? 'ATTACHMENT_UPLOAD_FAILED', error.message || 'PDF-bilagan kunde inte lagras. Inget mejl har skickats.');
+  }
+  attachmentMeta = {
+    blobName,
+    containerName: attachmentMeta.containerName ?? attachmentStore.containerName ?? '',
+    filename: attachmentFilename,
+    contentType: 'application/pdf',
+    size: pdfBuffer.length,
+    sha256: pdfHash
+  };
+
+  let versionDuplicate = false;
+  if (isNewVersion) {
+    snapshotQuote = {
+      ...snapshotQuote,
+      attachment: attachmentMeta,
+      sentTo: recipient,
+      sentToMasked: recipientMasked
+    };
+    snapshot = {
+      ...snapshot,
+      quote: snapshotQuote,
+      terms,
+      termsVersion,
+      templateVersion,
+      subject,
+      message,
+      recipient,
+      recipientMasked,
+      attachment: attachmentMeta,
+      total: computed.totals.totalGross
+    };
+    assertSnapshotSize(snapshot);
+    if (typeof repository.saveQuoteVersion === 'function') {
+      const saved = await repository.saveQuoteVersion(quoteNumber, version, snapshot);
+      versionDuplicate = saved?.duplicate === true;
+    }
+  }
+
+  const outboxKey = `outbox-quote-${quoteNumber}-v${version}-${recipientHash(recipient)}-GUEST_QUOTE_SENT`;
   const outboxRecord = buildOutboxRecord({
-    notification: mail,
+    notification: { ...mail, attachment: attachmentMeta },
     reference: quoteNumber,
     idempotencyKey: outboxKey,
     createdAt: sentAt
@@ -621,8 +806,8 @@ async function sendQuote(repository, principal, quoteNumber, body = {}, options 
   for (let attempt = 0; attempt < 3; attempt++) {
     const candidate = {
       ...currentRaw.quote,
-      version,
-      lastSentVersion: version,
+      version: Number(currentRaw.quote.version || 1) > version ? currentRaw.quote.version : version,
+      lastSentVersion: Math.max(Number(currentRaw.quote.lastSentVersion || 0), version),
       status: 'SENT',
       statusReason: 'Offert skickad till kund.',
       statusChangedBy: actor.name,
@@ -632,7 +817,15 @@ async function sendQuote(repository, principal, quoteNumber, body = {}, options 
       updatedAt: sentAt,
       updatedBy: actor.name,
       lastSentSubject: subject,
-      lastSentMessage: message
+      lastSentMessage: message,
+      lastSentTo: recipient,
+      lastSentToMasked: recipientMasked,
+      lastSentAttachment: {
+        filename: attachmentFilename,
+        blobName,
+        size: pdfBuffer.length,
+        sha256: pdfHash
+      }
     };
     try {
       updated = await repository.updateQuote(quoteNumber, candidate, { ifMatch: currentRaw.etag });
@@ -650,7 +843,7 @@ async function sendQuote(repository, principal, quoteNumber, body = {}, options 
     throw new QuoteError(409, 'QUOTE_CONFLICT', 'Offerten skickades men statusen kunde inte uppdateras på grund av en samtidig ändring. Kontrollera utkorgen och ladda om sidan.');
   }
   await safeAppendHistory(repository, {
-    idempotencyKey: `history-${quoteNumber}-sent-v${version}`,
+    idempotencyKey: `history-${quoteNumber}-sent-v${version}-${recipientHash(recipient)}`,
     reference: quoteNumber,
     action: 'QUOTE_SENT',
     fromStatus: quote.status,
@@ -658,13 +851,16 @@ async function sendQuote(repository, principal, quoteNumber, body = {}, options 
     changes: JSON.stringify({
       version,
       total: computed.totals.totalGross,
-      recipient: maskEmail(quote.customer?.email ?? ''),
+      recipient: recipientMasked,
       subject,
       outboxKey,
+      attachmentFilename,
+      attachmentSize: pdfBuffer.length,
+      attachmentSha256: pdfHash,
       emailDuplicate: outboxResult.duplicate,
       versionDuplicate
     }),
-    reason: `Offert version ${version} skickad till kund.`,
+    reason: `Offert version ${version} skickad till kund med PDF-bilaga.`,
     actorId: actor.id,
     actorName: actor.name,
     correlationId: outboxKey,
@@ -674,35 +870,71 @@ async function sendQuote(repository, principal, quoteNumber, body = {}, options 
     quoteNumber,
     version,
     total: computed.totals.totalGross,
-    recipientMasked: maskEmail(quote.customer?.email ?? ''),
+    recipientMasked,
     outboxKey,
+    attachmentFilename,
+    attachmentSize: pdfBuffer.length,
+    attachmentSha256: pdfHash,
     emailQueued: true,
     emailDuplicate: outboxResult.duplicate,
-    warning: availability.status === 'conflict' || availability.status === 'unknown' ? availability.message : ''
+    warning: availability?.status === 'conflict' || availability?.status === 'unknown' ? availability.message : ''
   };
 }
 
 async function getQuoteEmailPreview(repository, quoteNumber, body = {}, options = {}) {
-  const now = options.now ?? new Date();
   const raw = await getQuoteRaw(repository, quoteNumber);
   const quote = raw.quote;
-  const computed = computeQuote(quote);
-  const rules = options.rules ?? await loadRules(options);
-  const validation = validateQuoteForSend(quote, computed, rules);
+  const recipient = recipientFor(quote, body.to);
+  const lastSentVersion = Number(quote.lastSentVersion || 0);
+  const workingVersion = Number(quote.version || 1);
+  const isNewVersion = lastSentVersion === 0 || workingVersion > lastSentVersion;
+  const version = isNewVersion ? workingVersion : lastSentVersion;
+  const existingOutbox = typeof repository.listOutbox === 'function'
+    ? await repository.listOutbox(quoteNumber).catch(() => [])
+    : [];
+  const duplicateRow = existingOutbox.find((row) => (
+    row.mailType === 'GUEST_QUOTE_SENT' &&
+    outboxVersionOf(row) === version &&
+    isSameRecipient(row, recipient)
+  ));
+  let computed;
+  let terms = '';
+  let termsVersion = '';
+  let validation;
+  let availability;
+  let previewQuote;
+  if (isNewVersion) {
+    computed = computeQuote(quote);
+    const rules = options.rules ?? await loadRules(options);
+    validation = validateQuoteForSend(quote, computed, rules);
+    terms = rules?.published ? cleanText(rules.text, 12000) : '';
+    termsVersion = rules?.version ?? '';
+    availability = await quoteAvailability(repository, quote, options);
+    previewQuote = { ...quote, version };
+  } else {
+    const snapshot = await repository.getQuoteVersion(quoteNumber, version);
+    if (!snapshot) {
+      throw new QuoteError(404, 'QUOTE_VERSION_NOT_FOUND', `Offertversion ${version} hittades inte.`);
+    }
+    computed = snapshot.computed;
+    terms = snapshot.terms ?? '';
+    termsVersion = snapshot.termsVersion ?? '';
+    availability = snapshot.availability;
+    validation = { ok: true, errors: [], fields: {} };
+    previewQuote = { ...snapshot.quote, version };
+  }
+  const attachmentFilename = filenameFor(DOCUMENT_KINDS.QUOTE, quoteNumber);
   const subject = cleanText(body.subject, 200) || defaultSubject(quoteNumber);
   const message = cleanText(body.message, 4000) || defaultMessage(quote);
-  const availability = await quoteAvailability(repository, quote, options);
-  const lastSentVersion = Number(quote.lastSentVersion || 0);
-  const alreadySent = lastSentVersion > 0 && Number(quote.version || 1) <= lastSentVersion;
-  const version = alreadySent ? lastSentVersion : Math.max(Number(quote.version || 1), lastSentVersion + 1);
   const mail = buildQuoteEmail({
-    quoteData: { ...quote, version },
+    quoteData: previewQuote,
     computed,
-    terms: rules?.published ? cleanText(rules.text, 12000) : '',
-    termsVersion: rules?.version ?? '',
+    terms,
+    termsVersion,
     subject,
     message,
-    now
+    recipient,
+    attachmentFilename
   });
   return {
     quote,
@@ -710,13 +942,16 @@ async function getQuoteEmailPreview(repository, quoteNumber, body = {}, options 
     computed,
     validation,
     availability,
-    alreadySent,
+    alreadySent: Boolean(duplicateRow),
+    existingStatus: duplicateRow?.status ?? '',
     version,
     subject,
     message,
     mail,
-    recipient: quote.customer?.email ?? '',
-    recipientMasked: maskEmail(quote.customer?.email ?? '')
+    recipient,
+    recipientMasked: maskEmail(recipient),
+    attachmentFilename,
+    attachmentVersion: version
   };
 }
 
@@ -752,21 +987,22 @@ async function buildQuotePdf(repository, quoteNumber, version, options = {}) {
     termsVersion = snapshot.termsVersion;
     templateVersion = snapshot.templateVersion;
     availability = snapshot.availability;
-    const model = buildStandaloneQuoteModel(modelQuote, computed, {
+    const rendered = await renderQuotePdfBuffer(modelQuote, computed, {
       now,
       terms,
       termsVersion,
       templateVersion,
-      availability
+      availability,
+      draft: false
     });
-    const buffer = await renderPdf(model, { now });
     return {
       kind: DOCUMENT_KINDS.QUOTE,
-      model,
-      buffer,
-      filename: filenameFor(DOCUMENT_KINDS.QUOTE, `${quoteNumber}-v${targetVersion}`),
+      model: rendered.model,
+      buffer: rendered.buffer,
+      filename: filenameFor(DOCUMENT_KINDS.QUOTE, requestedVersion ? `${quoteNumber}-v${targetVersion}` : quoteNumber),
       contentType: 'application/pdf',
-      version: targetVersion
+      version: targetVersion,
+      draft: false
     };
   }
   const rules = options.rules ?? await loadRules(options);
@@ -775,22 +1011,24 @@ async function buildQuotePdf(repository, quoteNumber, version, options = {}) {
   termsVersion = rules?.version ?? '';
   templateVersion = quote.templateVersion || QUOTE_TEMPLATE_VERSION;
   availability = await quoteAvailability(repository, quote, options);
-  const model = buildStandaloneQuoteModel(quote, computed, {
+  const rendered = await renderQuotePdfBuffer(quote, computed, {
     now,
     terms,
     termsVersion,
     templateVersion,
-    availability
+    availability,
+    draft: options.final ? false : undefined
   });
-  const buffer = await renderPdf(model, { now });
   const versionLabel = Number(quote.version || 1);
+  const draft = !options.final && (quote.status === 'DRAFT' || quote.status === 'READY_TO_SEND');
   return {
     kind: DOCUMENT_KINDS.QUOTE,
-    model,
-    buffer,
-    filename: filenameFor(DOCUMENT_KINDS.QUOTE, `${quoteNumber}-v${versionLabel}`),
+    model: rendered.model,
+    buffer: rendered.buffer,
+    filename: filenameFor(DOCUMENT_KINDS.QUOTE, quoteNumber),
     contentType: 'application/pdf',
-    version: versionLabel
+    version: versionLabel,
+    draft
   };
 }
 
@@ -835,8 +1073,12 @@ async function safeAppendHistory(repository, entry) {
   }
 }
 
-function buildSnapshot(quoteData, computed, terms, subject, message, actor, sentAt, availability) {
-  const maxVersion = Math.max(Number(quoteData.version || 1), Number(quoteData.lastSentVersion || 0) + 1);
+function buildSnapshot(quoteData, computed, terms, details = {}) {
+  const {
+    subject, message, actor, sentAt, availability, recipient, attachment = null
+  } = details;
+  const maxVersion = Number(details.version || 0) ||
+    Math.max(Number(quoteData.version || 1), Number(quoteData.lastSentVersion || 0) + 1);
   const snapshotQuote = {
     ...quoteData,
     version: maxVersion,
@@ -851,6 +1093,9 @@ function buildSnapshot(quoteData, computed, terms, subject, message, actor, sent
     updatedBy: actor.name,
     lastSentSubject: subject,
     lastSentMessage: message,
+    sentTo: recipient,
+    sentToMasked: maskEmail(recipient),
+    attachment,
     templateVersion: quoteData.templateVersion || QUOTE_TEMPLATE_VERSION
   };
   return {
@@ -866,7 +1111,10 @@ function buildSnapshot(quoteData, computed, terms, subject, message, actor, sent
       sentAt,
       sentBy: actor.name,
       total: computed.totals.totalGross,
-      availability
+      availability,
+      recipient,
+      recipientMasked: maskEmail(recipient),
+      attachment
     }
   };
 }

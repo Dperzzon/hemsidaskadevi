@@ -73,7 +73,10 @@ test('Resend-anropet har idempotensnyckel och korrekt e-postfältuppsättning', 
   assert.ok(body.html.includes('mailHtml'));
   assert.ok(body.text.includes('mailText'), 'plaintext-versionen skickas med');
   // Minimerad datamängd: inga extra gästuppgifter skickas till Resend.
-  assert.deepEqual(Object.keys(body).sort(), ['from', 'html', 'reply_to', 'subject', 'text', 'to']);
+  assert.deepEqual(Object.keys(body).sort(), ['attachments', 'from', 'html', 'reply_to', 'subject', 'text', 'to']);
+  assert.ok(body.attachments.includes("items('Behandla_varje_post')?['attachmentBlobName']"));
+  assert.ok(body.attachments.includes("body('Hamta_bilaga')"));
+  assert.ok(body.attachments.includes("items('Behandla_varje_post')?['attachmentFilename']"));
 });
 
 test('återförsök: exponentiell retry-policy (429/5xx/timeout), ändlig antal försök', () => {
@@ -101,7 +104,13 @@ test('ETag-kontroll och statusmarkering: skickas-aldrig-två-gånger-garantin', 
   assert.deepEqual(claim.inputs.headers['If-Match'], "@{items('Behandla_varje_post')?['odata.etag']}");
   assert.deepEqual(claim.runAfter.Hamta_api_nyckel, ['Succeeded']);
   const send = byName('Skicka_mejl_resend');
-  assert.deepEqual(send.runAfter.Markera_som_under_skickning, ['Succeeded']);
+  assert.deepEqual(send.runAfter.Hamta_bilaga, ['Succeeded']);
+  const attachmentFetch = byName('Hamta_bilaga');
+  assert.ok(attachmentFetch, 'hämtning av PDF-bilaga saknas');
+  assert.deepEqual(attachmentFetch.runAfter.Markera_som_under_skickning, ['Succeeded']);
+  assert.equal(attachmentFetch.inputs.authentication.type, 'ManagedServiceIdentity');
+  assert.ok(attachmentFetch.inputs.uri.includes("parameters('storageEndpoint')"));
+  assert.ok(attachmentFetch.inputs.uri.includes("attachmentBlobName"));
   const markSent = byName('Markera_som_skickad');
   assert.deepEqual(markSent.runAfter.Skicka_mejl_resend, ['Succeeded']);
   // 409-konflikter och övriga fel hanteras via If-grenen efter misslyckad sändning.

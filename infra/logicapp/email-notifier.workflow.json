@@ -71,14 +71,19 @@
       },
       "runtimeConfiguration": {
         "secureData": {
-          "properties": ["inputs", "outputs"]
+          "properties": [
+            "inputs",
+            "outputs"
+          ]
         }
       }
     },
     "Om_det_finns_poster": {
       "type": "If",
       "runAfter": {
-        "Haemta_utkorg": ["Succeeded"]
+        "Haemta_utkorg": [
+          "Succeeded"
+        ]
       },
       "expression": "@greater(length(body('Haemta_utkorg')?['value']), 0)",
       "actions": {
@@ -111,7 +116,10 @@
                   },
                   "runtimeConfiguration": {
                     "secureData": {
-                      "properties": ["inputs", "outputs"]
+                      "properties": [
+                        "inputs",
+                        "outputs"
+                      ]
                     }
                   }
                 }
@@ -130,14 +138,19 @@
                     },
                     "runtimeConfiguration": {
                       "secureData": {
-                        "properties": ["inputs", "outputs"]
+                        "properties": [
+                          "inputs",
+                          "outputs"
+                        ]
                       }
                     }
                   },
                   "Markera_som_under_skickning": {
                     "type": "Http",
                     "runAfter": {
-                      "Hamta_api_nyckel": ["Succeeded"]
+                      "Hamta_api_nyckel": [
+                        "Succeeded"
+                      ]
                     },
                     "inputs": {
                       "method": "PATCH",
@@ -160,14 +173,19 @@
                     },
                     "runtimeConfiguration": {
                       "secureData": {
-                        "properties": ["inputs", "outputs"]
+                        "properties": [
+                          "inputs",
+                          "outputs"
+                        ]
                       }
                     }
                   },
                   "Skicka_mejl_resend": {
                     "type": "Http",
                     "runAfter": {
-                      "Markera_som_under_skickning": ["Succeeded"]
+                      "Hamta_bilaga": [
+                        "Succeeded"
+                      ]
                     },
                     "inputs": {
                       "method": "POST",
@@ -183,7 +201,8 @@
                         "reply_to": "@{if(empty(items('Behandla_varje_post')?['mailReplyTo']), parameters('mailReplyTo'), items('Behandla_varje_post')?['mailReplyTo'])}",
                         "subject": "@{items('Behandla_varje_post')?['mailSubject']}",
                         "html": "@{items('Behandla_varje_post')?['mailHtml']}",
-                        "text": "@{coalesce(items('Behandla_varje_post')?['mailText'], '')}"
+                        "text": "@{coalesce(items('Behandla_varje_post')?['mailText'], '')}",
+                        "attachments": "@if(empty(items('Behandla_varje_post')?['attachmentBlobName']), json('[]'), createArray(json(concat('{\"filename\":\"', items('Behandla_varje_post')?['attachmentFilename'], '\",\"content\":\"', body('Hamta_bilaga'), '\"}'))) )"
                       },
                       "retryPolicy": {
                         "type": "exponential",
@@ -195,14 +214,19 @@
                     },
                     "runtimeConfiguration": {
                       "secureData": {
-                        "properties": ["inputs", "outputs"]
+                        "properties": [
+                          "inputs",
+                          "outputs"
+                        ]
                       }
                     }
                   },
                   "Markera_som_skickad": {
                     "type": "Http",
                     "runAfter": {
-                      "Skicka_mejl_resend": ["Succeeded"]
+                      "Skicka_mejl_resend": [
+                        "Succeeded"
+                      ]
                     },
                     "inputs": {
                       "method": "PATCH",
@@ -225,14 +249,24 @@
                     },
                     "runtimeConfiguration": {
                       "secureData": {
-                        "properties": ["inputs", "outputs"]
+                        "properties": [
+                          "inputs",
+                          "outputs"
+                        ]
                       }
                     }
                   },
                   "Resend_konflikt": {
                     "type": "If",
                     "runAfter": {
-                      "Skicka_mejl_resend": ["Failed", "TimedOut"]
+                      "Skicka_mejl_resend": [
+                        "Failed",
+                        "TimedOut"
+                      ],
+                      "Hamta_bilaga": [
+                        "Failed",
+                        "TimedOut"
+                      ]
                     },
                     "expression": "@equals(coalesce(actions('Skicka_mejl_resend')?['outputs']?['statusCode'], 0), 409)",
                     "actions": {
@@ -259,7 +293,10 @@
                         },
                         "runtimeConfiguration": {
                           "secureData": {
-                            "properties": ["inputs", "outputs"]
+                            "properties": [
+                              "inputs",
+                              "outputs"
+                            ]
                           }
                         }
                       }
@@ -290,10 +327,41 @@
                           },
                           "runtimeConfiguration": {
                             "secureData": {
-                              "properties": ["inputs", "outputs"]
+                              "properties": [
+                                "inputs",
+                                "outputs"
+                              ]
                             }
                           }
                         }
+                      }
+                    }
+                  },
+                  "Hamta_bilaga": {
+                    "type": "Http",
+                    "runAfter": {
+                      "Markera_som_under_skickning": [
+                        "Succeeded"
+                      ]
+                    },
+                    "inputs": {
+                      "method": "GET",
+                      "uri": "@{replace(parameters('storageEndpoint'), '.table.', '.blob.')}/quote-attachments/@{if(empty(items('Behandla_varje_post')?['attachmentBlobName']), '_no-attachment.txt', items('Behandla_varje_post')?['attachmentBlobName'])}",
+                      "headers": {
+                        "x-ms-version": "2019-02-02",
+                        "Accept": "text/plain"
+                      },
+                      "authentication": {
+                        "type": "ManagedServiceIdentity",
+                        "audience": "https://storage.azure.com/"
+                      }
+                    },
+                    "runtimeConfiguration": {
+                      "secureData": {
+                        "properties": [
+                          "inputs",
+                          "outputs"
+                        ]
                       }
                     }
                   }

@@ -58,7 +58,7 @@ function priceRowsHtml(rows) {
 </table></div>`;
 }
 
-function buildQuoteEmail({ quoteData, computed, terms, termsVersion, subject, message }) {
+function buildQuoteEmail({ quoteData, computed, terms, termsVersion, subject, message, recipient, attachmentFilename }) {
   const data = quoteDocumentData(quoteData, computed);
   const customer = data.customer ?? {};
   const firstName = String(customer.name ?? '').trim().split(/\s+/)[0] ?? '';
@@ -72,7 +72,8 @@ function buildQuoteEmail({ quoteData, computed, terms, termsVersion, subject, me
     ['Offertnummer', quoteData.quoteNumber],
     ['Offertdatum', data.quoteDateText || formatQuoteDate(data.quoteDate, '')],
     ['Giltig till', data.validUntilText || formatQuoteDate(data.validUntil, '')],
-    ['Version', String(quoteData.version || 1)]
+    ['Version', String(quoteData.version || 1)],
+    ...(attachmentFilename ? [['Bifogad PDF', attachmentFilename]] : [])
   ];
   const stayRows = [];
   if (data.arrival && data.departure) {
@@ -209,7 +210,7 @@ ${contactBlockHtml()}`;
 
   return {
     mailType: 'GUEST_QUOTE_SENT',
-    to: customer.email,
+    to: recipient || customer.email,
     replyTo: MAIL.replyTo,
     subject: emailSubject,
     html: emailShell('Er offert från Skadevi Herrgård', content, {

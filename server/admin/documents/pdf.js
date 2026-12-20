@@ -102,6 +102,18 @@ function drawFirstPageHeader(ctx) {
   setY(ctx, 180);
 }
 
+function drawDraftBanner(ctx) {
+  const left = ctx.doc.page.margins.left;
+  const width = contentWidth(ctx);
+  const height = 28;
+  ensureSpace(ctx, height + 14);
+  ctx.doc.rect(left, ctx.y, width, height).fill(COLORS.band);
+  ctx.doc.rect(left, ctx.y, width, height).lineWidth(1.2).strokeColor(COLORS.gold).stroke();
+  ctx.doc.font(FONTS.sansBold).fontSize(11).fillColor(COLORS.ink)
+    .text('UTKAST – EJ FÄRDIG OFFERT', left, ctx.y + 9, { width, align: 'center' });
+  setY(ctx, ctx.y + height + 14);
+}
+
 function drawMeta(ctx) {
   const left = ctx.doc.page.margins.left;
   const width = contentWidth(ctx);
@@ -113,6 +125,7 @@ function drawMeta(ctx) {
       ['Giltig till', ctx.model.validUntilText || '—'],
       ['Version', String(ctx.model.version || 1)]
     ]);
+    if (ctx.model.draft) drawDraftBanner(ctx);
     return;
   }
   const rows = ctx.model.kind === DOCUMENT_KINDS.QUOTE

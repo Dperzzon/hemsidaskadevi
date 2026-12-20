@@ -1054,6 +1054,7 @@
         if (type === 'quote-send') {
           const data = await api(`/api/admin/quotes/${encodeURIComponent(form.dataset.quoteNumber)}/send`, {
             body: {
+              to: formValue(form, 'to'),
               subject: formValue(form, 'subject'),
               message: formValue(form, 'message'),
               expectedEtag: form.dataset.etag || undefined

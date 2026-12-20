@@ -23,6 +23,9 @@ param storageAccountName string = 'stskadevibokningprod'
 @description('Bokningstabellen som adminportalen läser ifrån.')
 param bookingTableName string = 'bookingrequests'
 
+@description('Privat Blob-container i befintligt lagringskonto för offert-PDF:er. Inga publika URL:er används.')
+param quoteAttachmentsContainerName string = 'quote-attachments'
+
 @description('Miljötagg.')
 param environment string = 'prod'
 
@@ -97,6 +100,10 @@ resource bookingTable 'Microsoft.Storage/storageAccounts/tableServices/tables@20
   name: '${storageAccountName}/default/${bookingTableName}'
 }
 
+resource quoteAttachmentsContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' existing = {
+  name: '${storageAccountName}/default/${quoteAttachmentsContainerName}'
+}
+
 resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
   name: keyVaultName
 }
@@ -141,6 +148,10 @@ resource adminApp 'Microsoft.Web/sites@2024-11-01' = {
         {
           name: 'AZURE_STORAGE_ACCOUNT_NAME'
           value: storageAccountName
+        }
+        {
+          name: 'QUOTE_ATTACHMENTS_CONTAINER'
+          value: quoteAttachmentsContainerName
         }
         {
           name: 'AZURE_TABLE_NAME'
@@ -215,6 +226,21 @@ resource tableReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (
     roleDefinitionId: subscriptionResourceId(
       'Microsoft.Authorization/roleDefinitions',
       '76199698-9eea-4c19-bc75-cec21354c6b6'
+    )
+    principalId: adminApp.identity.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// Skriv- och läsroll på den privata offertcontainern. Endast adminappens
+// managed identity får ladda upp och läsa PDF-bilagor. Inga publika URL:er.
+resource quoteAttachmentContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (enableBookingWrites) {
+  name: guid(adminApp.id, quoteAttachmentsContainer.id, 'blob-data-contributor')
+  scope: quoteAttachmentsContainer
+  properties: {
+    roleDefinitionId: subscriptionResourceId(
+      'Microsoft.Authorization/roleDefinitions',
+      'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
     )
     principalId: adminApp.identity.principalId
     principalType: 'ServicePrincipal'

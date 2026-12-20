@@ -350,7 +350,10 @@ function createDemoRepository(options = {}) {
         total: snapshot.total,
         customerName: snapshot.quote?.customer?.name ?? '',
         customerEmail: snapshot.quote?.customer?.email ?? '',
+        recipient: snapshot.recipient ?? snapshot.quote?.sentTo ?? '',
         subject: snapshot.subject ?? '',
+        attachmentFilename: snapshot.attachment?.filename ?? '',
+        attachmentSize: Number(snapshot.attachment?.size ?? 0),
         snapshot: clone(snapshot)
       });
       return { duplicate: false };
@@ -371,7 +374,10 @@ function createDemoRepository(options = {}) {
           total: row.total,
           customerName: row.customerName,
           customerEmailMasked: String(row.customerEmail ?? '').replace(/^(.).*(@.*)$/, (_m, a, b) => `${a}***${b}`),
-          subject: row.subject
+          sentTo: row.recipient || '',
+          subject: row.subject,
+          attachmentFilename: row.attachmentFilename || '',
+          attachmentSize: Number(row.attachmentSize || 0)
         }));
     },
     async listOutbox(reference) {

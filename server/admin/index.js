@@ -78,6 +78,11 @@ const {
   QUOTE_VALID_DAYS
 } = require('./quotes/model');
 const {
+  createDemoAttachmentStore,
+  createBlobAttachmentStore
+} = require('./quotes/attachments');
+const { createManagedIdentityTokenProvider } = require('../booking/store');
+const {
   listQuotes,
   getQuoteDetail,
   createQuote,
@@ -160,13 +165,14 @@ function sendHtml(req, res, status, html, extraHeaders = {}) {
   res.end(req.method === 'HEAD' ? undefined : html);
 }
 
-function sendPdf(req, res, document) {
+function sendPdf(req, res, document, options = {}) {
   const asciiName = document.filename.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
   const encodedName = encodeURIComponent(document.filename).replace(/'/g, '%27');
+  const disposition = options.inline ? 'inline' : 'attachment';
   const headers = {
     ...securityHeaders(req),
     'Content-Type': 'application/pdf',
-    'Content-Disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
+    'Content-Disposition': `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
     'Content-Length': document.buffer.length,
     'Cache-Control': 'no-store',
     'X-Robots-Tag': 'noindex, nofollow'
@@ -306,6 +312,7 @@ function serviceOptions(context) {
     requireAirbnbCheck: context.requireAirbnbCheck,
     availability: context.availability,
     outboxEnabled: context.outboxEnabled,
+    attachments: context.attachments,
     stripeEnabled: context.stripeEnabled,
     stripeMode: context.stripeMode,
     paymentLinkTtlMs: context.paymentLinkTtlMs,
@@ -566,7 +573,7 @@ async function handleApi(req, res, url, context) {
         now,
         rules: context.rules
       });
-      sendPdf(req, res, document);
+      sendPdf(req, res, document, { inline: url.searchParams.get('preview') === '1' });
     } catch (error) {
       if (!(error instanceof DocumentError)) throw error;
       sendJson(req, res, error.status, {
@@ -1017,9 +1024,10 @@ async function handleApi(req, res, url, context) {
     const version = url.searchParams.get('version') ?? '';
     const document = await buildQuotePdf(repository, quoteNumber, version, {
       ...serviceOptions(context),
-      now
+      now,
+      final: url.searchParams.get('final') === '1'
     });
-    sendPdf(req, res, document);
+    sendPdf(req, res, document, { inline: url.searchParams.get('preview') === '1' });
     return;
   }
 
@@ -1087,6 +1095,15 @@ function createAdminRequestListener(options = {}) {
       : false);
   const outboxEnabled = options.outboxEnabled ?? process.env.ADMIN_MAIL_OUTBOX_ENABLED === '1';
   const standaloneQuotesEnabled = options.standaloneQuotesEnabled ?? process.env.ADMIN_STANDALONE_QUOTES_ENABLED === '1';
+  const attachmentStore = options.attachments ?? (
+    repository.type === 'demo'
+      ? createDemoAttachmentStore()
+      : createBlobAttachmentStore({
+        accountName: options.storageAccountName ?? process.env.AZURE_STORAGE_ACCOUNT_NAME,
+        containerName: options.attachmentsContainer ?? process.env.QUOTE_ATTACHMENTS_CONTAINER,
+        tokenProvider: createManagedIdentityTokenProvider({ fetchImpl: options.fetchImpl })
+      })
+  );
   const stripeEnabled = options.stripeEnabled ?? process.env.STRIPE_ENABLED === '1';
   const stripeSwishEnabled = options.stripeSwishEnabled ?? process.env.STRIPE_SWISH_ENABLED === '1';
   const stripeMode = options.stripeMode ?? (
@@ -1209,6 +1226,7 @@ function createAdminRequestListener(options = {}) {
           resendDelivery: options.resendDelivery,
           rules: options.rules,
           standaloneQuotesEnabled,
+          attachments: attachmentStore,
           warn
         });
         return;
@@ -1518,6 +1536,7 @@ function createAdminRequestListener(options = {}) {
         let preview;
         try {
           preview = await getQuoteEmailPreview(repository, quoteNumber, {
+            to: url.searchParams.get('to') ?? '',
             subject: url.searchParams.get('subject') ?? '',
             message: url.searchParams.get('message') ?? ''
           }, {

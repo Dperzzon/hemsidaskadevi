@@ -36,7 +36,8 @@ const DEFAULT_TABLE = 'bookingrequests';
 const MAX_ROWS = 1000;
 const OUTBOX_SELECT = [
   'RowKey',
-  'reference', 'mailType', 'mailSubject', 'status', 'deliveryStatus', 'resendId',
+  'reference', 'mailType', 'mailTo', 'mailSubject', 'status', 'deliveryStatus', 'resendId',
+  'attachmentBlobName', 'attachmentFilename', 'attachmentContentType', 'attachmentSize', 'attachmentSha256',
   'sentAt', 'createdAt', 'updatedAt', 'attemptCount', 'attemptedAt',
   'deliveredAt', 'bouncedAt', 'failedAt', 'complainedAt',
   'lastEventAt', 'lastEventType', 'manualReviewReason', 'deliveryError'
@@ -113,7 +114,11 @@ function quoteVersionEntity(quoteNumber, version, snapshot) {
     total: Number(snapshot.total ?? 0),
     customerName: snapshot.quote?.customer?.name ?? '',
     customerEmail: snapshot.quote?.customer?.email ?? '',
+    recipient: snapshot.recipient ?? snapshot.quote?.sentTo ?? '',
     subject: snapshot.subject ?? '',
+    attachmentFilename: snapshot.attachment?.filename ?? '',
+    attachmentSize: Number(snapshot.attachment?.size ?? 0),
+    attachmentSha256: snapshot.attachment?.sha256 ?? '',
     data: JSON.stringify(snapshot)
   };
 }
@@ -603,6 +608,7 @@ function createTableAdminRepository(options = {}) {
         idempotencyKey: row.RowKey,
         reference: row.reference,
         mailType: row.mailType,
+        mailTo: row.mailTo ?? '',
         mailSubject: row.mailSubject,
         status: row.status,
         deliveryStatus: row.deliveryStatus,
@@ -612,6 +618,13 @@ function createTableAdminRepository(options = {}) {
         deliveredAt: row.deliveredAt ?? '',
         lastEventType: row.lastEventType ?? '',
         lastEventAt: row.lastEventAt ?? '',
+        failedAt: row.failedAt ?? '',
+        manualReviewReason: row.manualReviewReason ?? '',
+        attachmentBlobName: row.attachmentBlobName ?? '',
+        attachmentFilename: row.attachmentFilename ?? '',
+        attachmentContentType: row.attachmentContentType ?? '',
+        attachmentSize: Number(row.attachmentSize ?? 0),
+        attachmentSha256: row.attachmentSha256 ?? '',
         attemptCount: Number(row.attemptCount ?? 0)
       }));
     },
@@ -745,7 +758,10 @@ function createTableAdminRepository(options = {}) {
           total: Number(row.total ?? 0),
           customerName: row.customerName ?? '',
           customerEmailMasked: String(row.customerEmail ?? '').replace(/^(.).*(@.*)$/, (_m, a, b) => `${a}***${b}`),
-          subject: row.subject ?? ''
+          sentTo: row.recipient ?? '',
+          subject: row.subject ?? '',
+          attachmentFilename: row.attachmentFilename ?? '',
+          attachmentSize: Number(row.attachmentSize ?? 0)
         }))
         .sort((a, b) => b.version - a.version);
     },

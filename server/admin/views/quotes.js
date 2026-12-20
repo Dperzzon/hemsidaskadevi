@@ -351,32 +351,36 @@ function renderQuoteDetail(options) {
     : '<tr><td colspan="5" class="muted">Inga prisrader angivna.</td></tr>';
 
   const versionsHtml = versions.length
-    ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Version</th><th>Skickad</th><th>Av</th><th>Kund</th><th>Total</th><th>Status</th><th></th></tr></thead><tbody>
+    ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Version</th><th>Skickad</th><th>Av</th><th>Skickad till</th><th>PDF-bilaga</th><th>Total</th><th>Status</th><th></th></tr></thead><tbody>
       ${versions.map((version) => {
         const superseded = Number(version.version) < Number(q.lastSentVersion || 0);
         return `<tr>
         <td data-label="Version">v${escapeHtml(String(version.version))}</td>
         <td data-label="Skickad">${escapeHtml((version.sentAt || '').slice(0, 16).replace('T', ' '))}</td>
         <td data-label="Av">${escapeHtml(version.sentBy || '—')}</td>
-        <td data-label="Kund">${escapeHtml(version.customerName || '—')}<span class="cell-sub">${escapeHtml(version.customerEmailMasked || '')}</span></td>
+        <td data-label="Skickad till">${escapeHtml(version.sentTo || version.customerEmailMasked || '—')}</td>
+        <td data-label="PDF-bilaga">${escapeHtml(version.attachmentFilename || '—')}</td>
         <td data-label="Total">${escapeHtml(formatMoney(version.total))}</td>
         <td data-label="Status">${superseded ? statusBadge('SUPERSEDED') : statusBadge('SENT')}</td>
-        <td class="cell-actions"><a class="text-link" href="/api/admin/quotes/${encodeURIComponent(q.quoteNumber)}/pdf?version=${encodeURIComponent(String(version.version))}">PDF</a></td>
+        <td class="cell-actions"><a class="text-link" href="/api/admin/quotes/${encodeURIComponent(q.quoteNumber)}/pdf?version=${encodeURIComponent(String(version.version))}">PDF</a> · <a class="text-link" href="/api/admin/quotes/${encodeURIComponent(q.quoteNumber)}/pdf?version=${encodeURIComponent(String(version.version))}&amp;preview=1">Förhandsgranska</a></td>
       </tr>`;
       }).join('')}
     </tbody></table></div>`
     : '<p class="muted">Ingen version har skickats ännu.</p>';
 
   const outboxHtml = outbox.length
-    ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Mejltyp</th><th>Ämne</th><th>Status</th><th>Leveransstatus</th><th>Resend-ID</th><th>Skickad</th><th>Levererad</th></tr></thead><tbody>
+    ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Mejltyp</th><th>Mottagare</th><th>Bilaga</th><th>Ämne</th><th>Status</th><th>Leveransstatus</th><th>Resend-ID</th><th>Skickad</th><th>Levererad</th><th>Fel / manuell</th></tr></thead><tbody>
       ${outbox.map((row) => `<tr>
         <td data-label="Mejltyp">${escapeHtml(row.mailType || '—')}</td>
+        <td data-label="Mottagare">${escapeHtml(row.mailTo || '—')}</td>
+        <td data-label="Bilaga">${escapeHtml(row.attachmentFilename || '—')}</td>
         <td data-label="Ämne">${escapeHtml(row.mailSubject || '—')}</td>
         <td data-label="Status">${escapeHtml(row.status || '—')}</td>
         <td data-label="Leveransstatus">${escapeHtml(row.deliveryStatus || '—')}</td>
         <td data-label="Resend-ID"><span class="cell-sub">${escapeHtml(row.resendId || '—')}</span></td>
         <td data-label="Skickad">${escapeHtml((row.sentAt || '').slice(0, 16).replace('T', ' '))}</td>
         <td data-label="Levererad">${escapeHtml((row.deliveredAt || '').slice(0, 16).replace('T', ' '))}</td>
+        <td data-label="Fel / manuell">${escapeHtml(row.manualReviewReason || (row.failedAt ? `Misslyckat ${row.failedAt.slice(0, 16).replace('T', ' ')}` : '—'))}</td>
       </tr>`).join('')}
     </tbody></table></div>`
     : '<p class="muted">Inget mejl har köats för denna offert ännu.</p>';
@@ -393,13 +397,14 @@ function renderQuoteDetail(options) {
     ? `<a class="btn btn-secondary" href="/admin/bookings/new?fromQuote=${encodeURIComponent(q.quoteNumber)}">Skapa bokning från offert</a>`
     : `<span class="muted">${escapeHtml(computed.conversionBlockReason || 'Offerten kan inte omvandlas automatiskt.')}</span>`;
 
-  const pdfTarget = latestSentVersion > 0 && !alreadySent
-    ? `/api/admin/quotes/${encodeURIComponent(q.quoteNumber)}/pdf`
-    : `/api/admin/quotes/${encodeURIComponent(q.quoteNumber)}/pdf${latestSentVersion && alreadySent ? `?version=${latestSentVersion}` : ''}`;
+  const pdfQuery = latestSentVersion && alreadySent ? `?version=${latestSentVersion}` : '';
+  const pdfTarget = `/api/admin/quotes/${encodeURIComponent(q.quoteNumber)}/pdf${pdfQuery}`;
+  const previewTarget = `/api/admin/quotes/${encodeURIComponent(q.quoteNumber)}/pdf?preview=1${latestSentVersion && alreadySent ? `&version=${latestSentVersion}` : ''}`;
 
   const content = `
     ${pageHeader(q.quoteNumber, `${categoryLabel(q.category)} · ${q.eventTitle || customer.name || 'Kund'}`,
-      `<a class="btn btn-secondary" href="${pdfTarget}">Ladda ned PDF</a>` +
+      `<a class="btn btn-secondary" href="${previewTarget}" target="_blank" rel="noopener">Förhandsgranska</a>` +
+      ` <a class="btn btn-secondary" href="${pdfTarget}">Ladda ned PDF</a>` +
       (isOwner ? ` <a class="btn btn-primary" href="/admin/quotes/${encodeURIComponent(q.quoteNumber)}/edit">Redigera</a>` : ''))}
     ${availabilityBanner(availability)}
     <div class="panel panel-actions">
@@ -410,6 +415,7 @@ function renderQuoteDetail(options) {
       <p class="muted">Arbetsversion: ${escapeHtml(String(q.version || 1))} · Senast skickad: ${escapeHtml(String(q.lastSentVersion || 0))} · Skapad av ${escapeHtml(q.createdBy || '—')} ${escapeHtml((q.createdAt || '').slice(0, 16).replace('T', ' '))}</p>
       ${q.statusReason ? `<p class="muted">Senaste statusmotivering: ${escapeHtml(q.statusReason)}</p>` : ''}
       <div class="badge-row">
+        <a class="btn btn-secondary btn-small" href="${previewTarget}" target="_blank" rel="noopener">Förhandsgranska</a>
         <a class="btn btn-secondary btn-small" href="${pdfTarget}">Ladda ned PDF</a>
         ${isOwner && !alreadySent ? `<a class="btn btn-primary btn-small" href="/admin/quotes/${encodeURIComponent(q.quoteNumber)}/send">Skicka offert</a>` : ''}
         ${isOwner ? `<form class="inline-form" data-admin-form="quote-duplicate" data-quote-number="${escapeHtml(q.quoteNumber)}"><button class="btn btn-secondary btn-small" type="submit">Duplicera</button></form>` : ''}
@@ -507,9 +513,18 @@ function renderQuoteSend(options) {
   const {
     preview, etag, principal, demo, csrfToken, writesEnabled, standaloneQuotesEnabled, outboxEnabled
   } = options;
-  const { quote: q, computed, validation, availability, alreadySent, version, subject, message, mail } = preview;
+  const {
+    quote: q, computed, validation, availability, alreadySent, existingStatus,
+    version, subject, message, mail, recipient, attachmentFilename, attachmentVersion
+  } = preview;
   const isOwner = principal.roles?.includes('Owner');
   const canSend = isOwner && outboxEnabled && !alreadySent && validation.ok;
+  const pdfPreviewQuery = attachmentVersion && attachmentVersion < Number(q.version || 1)
+    ? `version=${encodeURIComponent(String(attachmentVersion))}&amp;preview=1`
+    : 'preview=1&amp;final=1';
+  const alreadySentNote = alreadySent
+    ? `<div class="notice-banner"><strong>Offerten är redan skickad i denna version till samma mottagare (${escapeHtml(existingStatus || 'Skickad')}).</strong> Redigera offerten för att skapa en ny version, eller ändra mottagare om du ska skicka samma version till någon annan.</div>`
+    : '';
   const errorList = validation.ok
     ? ''
     : `<div class="notice"><strong>Offerten kan inte skickas ännu:</strong><ul>${validation.errors.map((error) => `<li>${escapeHtml(error)}</li>`).join('')}</ul></div>`;
@@ -522,21 +537,23 @@ function renderQuoteSend(options) {
     ${availabilityBanner(availability)}
     ${errorList}
     ${!outboxEnabled ? '<div class="notice-banner"><strong>Mejlutskick är inte aktiverat i denna miljö.</strong> Knappen Skicka är därför avstängd.</div>' : ''}
-    ${alreadySent ? '<div class="notice-banner"><strong>Offerten är redan skickad i denna version.</strong> Redigera offerten för att skapa en ny version.</div>' : ''}
+    ${alreadySent ? alreadySentNote : ''}
     <section class="panel">
       <div class="panel-heading"><div><p class="eyebrow">Sammanfattning</p><h2>Version ${escapeHtml(String(version))}</h2></div></div>
       <div class="form-grid">
-        <div><span class="cell-sub">Mottagare</span><p>${escapeHtml(q.customer?.email || '—')}</p></div>
+        <div><span class="cell-sub">Mottagare</span><p>${escapeHtml(recipient || '—')}</p></div>
         <div><span class="cell-sub">Kund</span><p>${escapeHtml(q.customer?.name || '—')}</p></div>
         <div><span class="cell-sub">Totalbelopp inkl. moms</span><p><strong>${escapeHtml(formatMoney(computed.totals.totalGross))}</strong></p></div>
-        <div><span class="cell-sub">Bifogat / länk</span><p>Offertens innehåll ingår i mejlet. Ingen publik länk skapas.</p></div>
+        <div><span class="cell-sub">PDF-bilaga</span><p>${escapeHtml(attachmentFilename)} (version ${escapeHtml(String(attachmentVersion))}) · application/pdf</p><p><a class="text-link" href="/api/admin/quotes/${encodeURIComponent(q.quoteNumber)}/pdf?${pdfPreviewQuery}" target="_blank" rel="noopener">Förhandsgranska PDF</a></p></div>
       </div>
     </section>
     <form class="panel admin-booking-form" data-admin-form="quote-send" data-quote-number="${escapeHtml(q.quoteNumber)}" data-etag="${escapeHtml(etag || '')}">
       <section class="form-section">
-        <div class="panel-heading"><div><p class="eyebrow">Mejl</p><h2>Ämnesrad och meddelande</h2></div></div>
+        <div class="panel-heading"><div><p class="eyebrow">Mejl</p><h2>Mottagare, ämnesrad och meddelande</h2></div></div>
+        <label class="field"><span>Mottagare</span><input type="email" name="to" maxlength="320" value="${escapeHtml(recipient)}" autocomplete="off"></label>
         <label class="field"><span>Ämnesrad</span><input type="text" name="subject" maxlength="200" value="${escapeHtml(subject)}"></label>
-        <label class="field"><span>Meddelande</span><textarea name="message" rows="5" maxlength="4000">${escapeHtml(message)}</textarea></label>
+        <label class="field"><span>Meddelande</span><textarea name="message" rows="6" maxlength="4000">${escapeHtml(message)}</textarea></label>
+        <p class="price-note">PDF-filen ${escapeHtml(attachmentFilename)} bifogas automatiskt och är låst till version ${escapeHtml(String(attachmentVersion))}. Ingen publik länk skapas.</p>
       </section>
       <section class="form-section">
         <div class="panel-heading"><div><p class="eyebrow">Förhandsvisning</p><h2>Textversion av mejlet</h2></div></div>

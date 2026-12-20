@@ -9,6 +9,17 @@ const { createAdminRequestListener } = require('../../server/admin');
 const { createAuth } = require('../../server/admin/auth');
 const { createDemoRepository } = require('../../server/admin/repository/demo');
 const { createTableAdminRepository } = require('../../server/admin/repository/table');
+const {
+  createDemoAttachmentStore,
+  createBlobAttachmentStore,
+  validateAttachmentSize,
+  MAX_ATTACHMENT_BYTES
+} = require('../../server/admin/quotes/attachments');
+const {
+  createQuote: createQuoteDirect,
+  sendQuote: sendQuoteDirect,
+  buildQuotePdf
+} = require('../../server/admin/quotes/service');
 const NOW = new Date('2026-12-20T10:00:00.000Z');
 
 function listen(listener) {
@@ -76,7 +87,8 @@ function quoteServer(options = {}) {
     requireAirbnbCheck: options.requireAirbnbCheck ?? false,
     availabilityHandler: options.availabilityHandler,
     outboxEnabled: options.outboxEnabled ?? true,
-    standaloneQuotesEnabled: options.standaloneQuotesEnabled ?? true
+    standaloneQuotesEnabled: options.standaloneQuotesEnabled ?? true,
+    attachments: options.attachments
   });
   return { listener, repository };
 }
@@ -792,4 +804,279 @@ test('Table-adaptern lagrar offerter, versionssnapshots och unika offertnummer',
   const all = await repository.listQuotes();
   assert.equal(all.length, 1);
   assert.equal(all[0].quoteNumber, 'OFF-2026-001');
+});
+
+test('offertmejl bifogar samma PDF som nedladdning, med rätt filnamn och typ', async () => {
+  const attachments = createDemoAttachmentStore();
+  const { listener, repository } = quoteServer({ attachments });
+  const server = await listen(listener);
+  try {
+    const port = server.address().port;
+    const csrf = await ownerSession(port);
+    const created = await request(port, '/api/admin/quotes', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: manualQuoteBody()
+    });
+    const number = created.json.quoteNumber;
+
+    const draftPdf = await buildQuotePdf(repository, number, '', {
+      now: NOW,
+      requireAirbnbCheck: false
+    });
+    assert.equal(draftPdf.draft, true);
+    assert.equal(draftPdf.model.draft, true);
+    assert.equal(draftPdf.filename, 'Skadevi-Offert-OFF-2026-001.pdf');
+    assert.equal(draftPdf.buffer.slice(0, 5).toString('utf8'), '%PDF-');
+
+    const download = await request(port, `/api/admin/quotes/${number}/pdf`);
+    assert.equal(download.status, 200);
+    assert.equal(download.headers['content-type'], 'application/pdf');
+    assert.match(download.headers['content-disposition'], /^attachment;/);
+    assert.match(download.headers['content-disposition'], /Skadevi-Offert-OFF-2026-001\.pdf/);
+
+    const sendPage = await request(port, `/admin/quotes/${number}/send`);
+    assert.equal(sendPage.status, 200);
+    assert.match(sendPage.body, /name="to"/);
+    assert.match(sendPage.body, /kund@example\.se/);
+    assert.match(sendPage.body, /Bifogat hittar ni vår offert med förslag och priser/);
+    assert.match(sendPage.body, /Skadevi-Offert-OFF-2026-001\.pdf/);
+    assert.match(sendPage.body, /application\/pdf/);
+
+    const sent = await request(port, `/api/admin/quotes/${number}/send`, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: {}
+    });
+    assert.equal(sent.status, 200);
+    assert.equal(sent.json.attachmentFilename, 'Skadevi-Offert-OFF-2026-001.pdf');
+    assert.ok(sent.json.attachmentSize > 1000);
+    const outbox = await repository.listOutbox(number);
+    assert.equal(outbox.length, 1);
+    const row = outbox[0];
+    assert.equal(row.mailType, 'GUEST_QUOTE_SENT');
+    assert.equal(row.mailTo, 'kund@example.se');
+    assert.equal(row.attachmentFilename, 'Skadevi-Offert-OFF-2026-001.pdf');
+    assert.equal(row.attachmentContentType, 'application/pdf');
+    assert.ok(row.attachmentSize > 1000);
+    assert.match(row.attachmentSha256, /^[0-9a-f]{64}$/);
+    assert.ok(row.attachmentBlobName.startsWith('quotes/OFF-2026-001/v1-'));
+    const blob = await attachments.get(row.attachmentBlobName);
+    assert.ok(blob, 'PDF-bilen ska finnas i den privata bilagelagringen');
+    const attachmentBuffer = Buffer.from(blob.base64, 'base64');
+    assert.equal(attachmentBuffer.slice(0, 5).toString('utf8'), '%PDF-');
+    assert.equal(attachmentBuffer.length, row.attachmentSize);
+    assert.match(row.mailHtml, /Bifogad PDF/);
+    assert.match(row.mailText, /Bifogad PDF/);
+
+    const sentPdf = await buildQuotePdf(repository, number, 1, {
+      now: NOW,
+      requireAirbnbCheck: false
+    });
+    assert.equal(sentPdf.draft, false);
+    assert.equal(sentPdf.model.draft, false);
+    assert.equal(sentPdf.buffer.length, attachmentBuffer.length);
+    assert.ok(sentPdf.buffer.equals(attachmentBuffer));
+
+    const preview = await request(port, `/api/admin/quotes/${number}/pdf?version=1&preview=1`);
+    assert.equal(preview.status, 200);
+    assert.match(preview.headers['content-disposition'], /^inline;/);
+  } finally {
+    close(server);
+  }
+});
+
+test('mottagare kan ändras och dubblettspärren gäller per version och mottagare', async () => {
+  const attachments = createDemoAttachmentStore();
+  const { listener, repository } = quoteServer({ attachments });
+  const server = await listen(listener);
+  try {
+    const port = server.address().port;
+    const csrf = await ownerSession(port);
+    const created = await request(port, '/api/admin/quotes', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: manualQuoteBody()
+    });
+    const number = created.json.quoteNumber;
+
+    const invalid = await request(port, `/api/admin/quotes/${number}/send`, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: { to: 'inte-en-adress' }
+    });
+    assert.equal(invalid.status, 422);
+    assert.equal(invalid.json.code, 'INVALID_RECIPIENT');
+    assert.equal((await repository.listOutbox(number)).length, 0);
+
+    const first = await request(port, `/api/admin/quotes/${number}/send`, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: { to: 'forsta@example.se' }
+    });
+    assert.equal(first.status, 200);
+    assert.equal(first.json.recipientMasked, 'f***@example.se');
+    assert.equal(first.json.version, 1);
+    const duplicate = await request(port, `/api/admin/quotes/${number}/send`, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: { to: 'forsta@example.se' }
+    });
+    assert.equal(duplicate.status, 409);
+    assert.equal(duplicate.json.code, 'QUOTE_ALREADY_SENT');
+    assert.equal((await repository.listOutbox(number)).length, 1);
+
+    const secondRecipient = await request(port, `/api/admin/quotes/${number}/send`, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: { to: 'andra@example.se' }
+    });
+    assert.equal(secondRecipient.status, 200);
+    assert.equal(secondRecipient.json.version, 1);
+    const outbox = await repository.listOutbox(number);
+    assert.equal(outbox.length, 2);
+    assert.deepEqual(outbox.map((row) => row.mailTo).sort(), ['andra@example.se', 'forsta@example.se']);
+    assert.equal(outbox[0].attachmentBlobName, outbox[1].attachmentBlobName);
+    const detail = await request(port, `/api/admin/quotes/${number}`);
+    assert.equal(detail.json.versions.length, 1);
+    assert.equal(detail.json.quote.version, 1);
+    assert.equal(detail.json.quote.lastSentVersion, 1);
+  } finally {
+    close(server);
+  }
+});
+
+test('saknad bilagelagring, saknad PDF och för stor PDF stoppar utskicket säkert', async () => {
+  const repository = createDemoRepository({ now: NOW });
+  const principal = { name: 'Test Owner', email: 'owner@example.com', roles: ['Owner'] };
+  const created = await createQuoteDirect(repository, principal, manualQuoteBody(), { now: NOW });
+  const number = created.quote.quoteNumber;
+
+  await assert.rejects(
+    () => sendQuoteDirect(repository, principal, number, {}, {
+      now: NOW, outboxEnabled: true, attachments: null, requireAirbnbCheck: false
+    }),
+    (error) => error.code === 'ATTACHMENT_STORE_UNAVAILABLE'
+  );
+  assert.equal((await repository.listOutbox(number)).length, 0);
+  assert.equal((await repository.getQuote(number)).quote.status, 'DRAFT');
+
+  await assert.rejects(
+    () => sendQuoteDirect(repository, principal, number, {}, {
+      now: NOW,
+      outboxEnabled: true,
+      requireAirbnbCheck: false,
+      attachments: {
+        containerName: 'demo',
+        async put() {
+          throw Object.assign(new Error('Lagringen svarade 500'), { status: 502, code: 'ATTACHMENT_UPLOAD_FAILED' });
+        }
+      }
+    }),
+    (error) => error.code === 'ATTACHMENT_UPLOAD_FAILED'
+  );
+  assert.equal((await repository.listOutbox(number)).length, 0);
+
+  assert.throws(() => validateAttachmentSize(Buffer.alloc(0)), (error) => error.code === 'ATTACHMENT_MISSING');
+  assert.throws(
+    () => validateAttachmentSize(Buffer.alloc(MAX_ATTACHMENT_BYTES + 1)),
+    (error) => error.code === 'ATTACHMENT_TOO_LARGE'
+  );
+  assert.equal(validateAttachmentSize(Buffer.alloc(1024), { html: '<p>x</p>', body: 'x' }), true);
+});
+
+test('samtidiga utskick skapar endast en utkorgspost och ett snapshot', async () => {
+  const attachments = createDemoAttachmentStore();
+  const repository = createDemoRepository({ now: NOW });
+  const principal = { name: 'Test Owner', email: 'owner@example.com', roles: ['Owner'] };
+  const created = await createQuoteDirect(repository, principal, manualQuoteBody(), { now: NOW });
+  const number = created.quote.quoteNumber;
+  const results = await Promise.allSettled([
+    sendQuoteDirect(repository, principal, number, {}, {
+      now: NOW, outboxEnabled: true, attachments, requireAirbnbCheck: false
+    }),
+    sendQuoteDirect(repository, principal, number, {}, {
+      now: NOW, outboxEnabled: true, attachments, requireAirbnbCheck: false
+    })
+  ]);
+  assert.ok(results.some((result) => result.status === 'fulfilled'));
+  const outbox = await repository.listOutbox(number);
+  assert.equal(outbox.length, 1);
+  const versions = await repository.listQuoteVersions(number);
+  assert.equal(versions.length, 1);
+  assert.equal((await repository.getQuote(number)).quote.lastSentVersion, 1);
+});
+
+test('befintliga bokningsofferter kan laddas ner och förhandsgranskas', async () => {
+  const { listener, repository } = quoteServer();
+  const server = await listen(listener);
+  try {
+    const port = server.address().port;
+    const bookings = await repository.listBookings();
+    const booking = bookings.find((item) => !item.isBlock);
+    assert.ok(booking, 'demo-data saknar bokning');
+    const download = await request(port, `/api/admin/bookings/${encodeURIComponent(booking.reference)}/quote.pdf`);
+    assert.equal(download.status, 200);
+    assert.equal(download.headers['content-type'], 'application/pdf');
+    assert.match(download.headers['content-disposition'], /^attachment;/);
+    assert.equal(download.buffer.slice(0, 5).toString('utf8'), '%PDF-');
+    const preview = await request(port, `/api/admin/bookings/${encodeURIComponent(booking.reference)}/quote.pdf?preview=1`);
+    assert.equal(preview.status, 200);
+    assert.match(preview.headers['content-disposition'], /^inline;/);
+    const page = await request(port, '/admin/quotes');
+    assert.equal(page.status, 200);
+    assert.match(page.body, /Bokningsunderlag|Offert-PDF/);
+  } finally {
+    close(server);
+  }
+});
+
+test('utan session nekas åtkomst till offerter', async () => {
+  const { listener } = quoteServer({ auth: createAuth({ trustEasyAuth: true }), demo: false });
+  const server = await listen(listener);
+  try {
+    const port = server.address().port;
+    const anonymous = await request(port, '/api/admin/quotes');
+    assert.equal(anonymous.status, 401);
+    const page = await request(port, '/admin/quotes');
+    assert.equal(page.status, 302);
+    assert.ok(page.headers.location);
+  } finally {
+    close(server);
+  }
+});
+
+test('Blob-lagret skriver privat Base64-text med managed identity och rätt metadata', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    if (init.method === 'GET') return { status: 200, text: async () => 'cmF3' };
+    if (init.method === 'DELETE') return { status: 202, text: async () => '' };
+    return { status: 201, text: async () => '' };
+  };
+  const store = createBlobAttachmentStore({
+    accountName: 'stskadevibokningprod',
+    containerName: 'quote-attachments',
+    fetchImpl,
+    tokenProvider: { async getToken() { return { accessToken: 'storage-token' }; } }
+  });
+  const buffer = Buffer.from('%PDF-1.7 test');
+  const meta = await store.put('quotes/OFF-2026-001/v1-abcdef123456.pdf.b64', buffer, {
+    filename: 'Skadevi-Offert-OFF-2026-001.pdf'
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.method, 'PUT');
+  assert.equal(calls[0].url, 'https://stskadevibokningprod.blob.core.windows.net/quote-attachments/quotes/OFF-2026-001/v1-abcdef123456.pdf.b64');
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer storage-token');
+  assert.equal(calls[0].init.headers['x-ms-blob-type'], 'BlockBlob');
+  assert.equal(calls[0].init.headers['Content-Type'], 'text/plain; charset=utf-8');
+  assert.equal(Buffer.from(calls[0].init.body, 'base64').toString('utf8'), '%PDF-1.7 test');
+  assert.equal(meta.filename, 'Skadevi-Offert-OFF-2026-001.pdf');
+  assert.equal(meta.contentType, 'application/pdf');
+  assert.equal(meta.size, buffer.length);
+  assert.equal(meta.sha256.length, 64);
+  assert.ok(!calls[0].url.includes('sig='), 'inga publika SAS-länkar får skapas');
+  const read = await store.get('quotes/OFF-2026-001/v1-abcdef123456.pdf.b64');
+  assert.equal(read.base64, 'cmF3');
+  assert.equal(calls[1].init.headers.Accept, 'text/plain');
 });

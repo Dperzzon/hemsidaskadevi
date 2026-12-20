@@ -342,6 +342,7 @@ function buildStandaloneQuoteModel(quoteData, computed, options = {}) {
     validUntil: data.validUntil,
     validUntilText: data.validUntilText,
     version: numberOrZero(quoteData.version),
+    draft: options.draft ?? (quoteData.status === 'DRAFT' || quoteData.status === 'READY_TO_SEND'),
     title: 'OFFERT',
     headerRight: `Offertnummer: ${cleanText(quoteData.quoteNumber, 120)}`,
     lead: cleanText(data.eventTitle, 200) || `Offert – ${data.categoryLabel}`,
