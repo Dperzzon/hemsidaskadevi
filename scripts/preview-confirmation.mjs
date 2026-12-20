@@ -1,6 +1,6 @@
 // Förhandsvisar en bokningsbekräftelse utan att köa eller skicka något.
 // Användning:
-//   node scripts/preview-confirmation.mjs <booking.json> <ut-prefix> [--door-code=125456]
+//   node scripts/preview-confirmation.mjs <booking.json> <ut-prefix> [--door-code=135790]
 // Filen får innehålla en rå Table Storage-entitet eller en normaliserad post.
 // Skriver endast till angivet prefix (använd en gitignorerad katalog).
 

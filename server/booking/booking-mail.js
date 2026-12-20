@@ -98,11 +98,15 @@ function buildBookingConfirmation(record, options = {}) {
   const summary = summaryFor(record, options.summary);
   const firstName = String(record.firstName ?? '').trim();
   const greeting = firstName ? `Hej ${firstName},` : 'Hej,';
-  const headline = 'Din bokning på Skadevi Herrgård är bekräftad';
-  const intro = 'Din bokning är bekräftad. Vi ser fram emot att välkomna er till Skadevi Herrgård. Här hittar ni en sammanställning av er bokning och information inför er vistelse.';
+  const headline = options.headline ?? 'Din bokning på Skadevi Herrgård är bekräftad';
+  const intro = options.intro ?? 'Din bokning är bekräftad. Vi ser fram emot att välkomna er till Skadevi Herrgård. Här hittar ni en sammanställning av er bokning och information inför er vistelse.';
+  const noticeHtml = options.noticeHtml
+    ? `<div style="background:${MAIL_BRAND.background};border:1px solid ${MAIL_BRAND.border};border-left:3px solid ${MAIL_BRAND.gold};padding:14px 16px;margin:0 0 20px;font-size:14px;line-height:1.6;color:${MAIL_BRAND.dark};">${options.noticeHtml}</div>`
+    : '';
 
   const stayRows = [
     ['Bokningsreferens', String(record.reference ?? '')],
+    ...(Array.isArray(options.extraStayRows) ? options.extraStayRows : []),
     ['Ankomst', formatDate(record.arrival)],
     ['Avresa', formatDate(record.departure)],
     ['Antal nätter', String(record.nights ?? '')],
@@ -114,6 +118,7 @@ function buildBookingConfirmation(record, options = {}) {
   stayRows.push(['Tillval', addonLines(emailRecord).join(', ')]);
 
   const paymentRowsData = [
+    ...(Array.isArray(options.extraPaymentRows) ? options.extraPaymentRows : []),
     ['Totalt bokningsbelopp inklusive moms', formatOre(summary.totalOre)],
     ['Betalt belopp', formatOre(summary.paidOre)],
     ['Kvar att betala', formatOre(Math.max(0, summary.remainingOre))],
@@ -131,7 +136,7 @@ function buildBookingConfirmation(record, options = {}) {
   const calloutBorder = isPaid ? '#4f7f4f' : MAIL_BRAND.gold;
   const doorText = doorAccessText(record, options);
 
-  const content = `<p style="margin:0 0 6px;text-align:center;font-size:15px;color:${MAIL_BRAND.muted};">${escapeHtml(greeting)}</p>
+  const content = `${noticeHtml}<p style="margin:0 0 6px;text-align:center;font-size:15px;color:${MAIL_BRAND.muted};">${escapeHtml(greeting)}</p>
 <p style="margin:0 0 18px;text-align:center;font-size:15px;line-height:1.7;">${escapeHtml(intro)}</p>
 ${sectionTitle('Er bokning')}
 ${stayRows.map(([label, value]) => detailRow(label, value)).join('')}
@@ -146,6 +151,7 @@ ${doorAccessHtml(record, options)}
 ${contactBlockHtml()}`;
 
   const text = [
+    ...(options.noticeText ? [options.noticeText, ''] : []),
     greeting,
     '',
     headline,
@@ -174,12 +180,50 @@ ${contactBlockHtml()}`;
     mailType: options.mailType ?? 'GUEST_BOOKING_CONFIRMED',
     to: record.email,
     replyTo: MAIL.replyTo,
-    subject: `Din bokning på Skadevi Herrgård är bekräftad (${record.reference})`,
+    subject: options.subject ?? `Din bokning på Skadevi Herrgård är bekräftad (${record.reference})`,
     body: text,
     html: emailShell(headline, content, {
-      preheader: `Bokningsbekräftelse ${record.reference} – Skadevi Herrgård`
+      preheader: options.preheader ?? `Bokningsbekräftelse ${record.reference} – Skadevi Herrgård`
     })
   };
+}
+
+const CONFIRMATION_CORRECTION_NOTICE =
+  'Vi skickar en uppdaterad bokningsbekräftelse eftersom tillvalen inte visades korrekt i vårt tidigare mejl. Bokningen, datumen och totalbeloppet är oförändrade. Den här bekräftelsen ersätter den tidigare.';
+
+// En rättad bekräftelse för en redan bekräftad bokning. Beloppen räknas alltid
+// fram från bokningen och den gemensamma tillvalsvalideringen – de får aldrig
+// skrivas in manuellt. Används endast för uttryckligen godkända rättelser.
+function buildBookingConfirmationCorrection(record, options = {}) {
+  const resolution = resolveConfirmationAddons(record, options);
+  if (!resolution.ok && options.allowInvalidAddons !== true) {
+    throw confirmationDataError(resolution);
+  }
+  const lodging = Number(record.lodgingAfterDiscount ?? record.lodgingBase);
+  if (!Number.isFinite(lodging) || lodging < 0) {
+    const error = new Error('Bokningsbekräftelsen kan inte skapas säkert. Boendebeloppet saknas.');
+    error.code = 'CONFIRMATION_DATA_CONFLICT';
+    throw error;
+  }
+  const guestName = [record.firstName, record.lastName]
+    .map((part) => String(part ?? '').trim())
+    .filter(Boolean)
+    .join(' ');
+  return buildBookingConfirmation(record, {
+    ...options,
+    mailType: 'CONFIRMATION_ADDONS_CORRECTION',
+    subject: `Korrigerad bokningsbekräftelse – Skadevi Herrgård – ${record.reference}`,
+    preheader: `Korrigerad bokningsbekräftelse ${record.reference} – Skadevi Herrgård`,
+    headline: 'Korrigerad bokningsbekräftelse',
+    intro: 'Bokningen är redan bekräftad sedan tidigare. Detta är en rättad bekräftelse, inte en ny bokning. Ingen ny betalning har gjorts och inga extra avgifter har lagts till. Gästens valda tillval visas nu korrekt. Bokningen, datumen och totalbeloppet är oförändrade.',
+    noticeHtml: `${escapeHtml(CONFIRMATION_CORRECTION_NOTICE)}`,
+    noticeText: CONFIRMATION_CORRECTION_NOTICE,
+    extraStayRows: guestName ? [['Gäst', guestName]] : [],
+    extraPaymentRows: [
+      ['Boende efter rabatt', formatOre(Math.round(lodging * 100))],
+      ['Summa tillval', formatOre(Math.round(Number(resolution.totalAddons) * 100))]
+    ]
+  });
 }
 
 function buildPaymentNotifications(record, payment, summary, options = {}) {
@@ -501,6 +545,7 @@ module.exports = {
   summaryFor,
   receiptKind,
   buildBookingConfirmation,
+  buildBookingConfirmationCorrection,
   buildPaymentNotifications,
   buildPaymentLinkNotification,
   buildCancellationNotification,

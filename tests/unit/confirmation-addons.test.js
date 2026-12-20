@@ -12,6 +12,7 @@ const {
 } = require('../../server/booking/confirmation-addons');
 const {
   buildBookingConfirmation,
+  buildBookingConfirmationCorrection,
   buildAddonVerificationMail,
   buildAddonConfirmation,
   buildAddonRequestNotifications
@@ -22,9 +23,9 @@ const { toEntity, fromEntity } = require('../../server/booking/store');
 
 function realRecord(overrides = {}) {
   return {
-    idempotencyKey: 'booking-bxj3bb',
-    rowKey: 'booking-bxj3bb',
-    reference: 'SK-2026-BXJ3BB',
+    idempotencyKey: 'booking-test-001',
+    rowKey: 'booking-test-001',
+    reference: 'SK-TEST-2026-001',
     statusCode: 'CONFIRMED',
     status: 'Bekräftad',
     arrival: '2026-12-03',
@@ -79,7 +80,7 @@ test('rekonstruerar tillvalsrader när prissnapshoten saknar addonLines', () => 
 });
 
 test('bekräftelsemejlet visar alla tillval, korrekt total och dörrkod', () => {
-  const mail = buildBookingConfirmation(realRecord(), { doorCode: '125456' });
+  const mail = buildBookingConfirmation(realRecord(), { doorCode: '135790' });
   assert.doesNotMatch(mail.html, /Inga tillval/);
   assert.doesNotMatch(mail.body, /Inga tillval/);
   for (const label of [
@@ -92,9 +93,23 @@ test('bekräftelsemejlet visar alla tillval, korrekt total och dörrkod', () => 
   assert.match(mail.html, /11\s?850\s?kr/);
   assert.match(mail.body, /11\s?850\s?kr/);
   assert.match(mail.html, /Dörrkod/);
-  assert.match(mail.html, /125456/);
+  assert.match(mail.html, /135790/);
   assert.match(mail.html, /Dörren med kodlåset är på höger sida av huset\./);
-  assert.match(mail.body, /Dörrkod: 125456/);
+  assert.match(mail.body, /Dörrkod: 135790/);
+});
+
+test('korrigerad bekräftelse visar rätt tillval, summor och förklaring', () => {
+  const mail = buildBookingConfirmationCorrection(realRecord(), { doorCode: '135790' });
+  assert.equal(mail.subject, 'Korrigerad bokningsbekräftelse – Skadevi Herrgård – SK-TEST-2026-001');
+  assert.match(mail.html, /ersätter den tidigare/);
+  assert.match(mail.html, /inte en ny bokning/);
+  assert.doesNotMatch(mail.html, /Inga tillval/);
+  assert.match(mail.html, /Summa tillval: 4\s?850 kr/);
+  assert.match(mail.html, /Boende efter rabatt: 7\s?000 kr/);
+  assert.match(mail.html, /Totalt bokningsbelopp inklusive moms: 11\s?850 kr/);
+  assert.match(mail.html, /Dörren med kodlåset är på höger sida av huset\./);
+  assert.match(mail.body, /Summa tillval: 4\s?850 kr/);
+  assert.match(mail.body, /Boende efter rabatt: 7\s?000 kr/);
 });
 
 test('bekräftelse utan tillval visar Inga tillval men behåller dörrkoden', () => {
@@ -114,40 +129,40 @@ test('bekräftelse utan tillval visar Inga tillval men behåller dörrkoden', ()
     total: 7000,
     pricing: { addonLines: [] },
     bufferNights: []
-  }), { doorCode: '125456' });
+  }), { doorCode: '135790' });
   assert.match(mail.html, /Inga tillval/);
   assert.match(mail.body, /Inga tillval/);
-  assert.match(mail.html, /125456/);
+  assert.match(mail.html, /135790/);
 });
 
 test('dörrkoden visas inte i bekräftelse för icke bekräftad bokning', () => {
   const mail = buildBookingConfirmation(realRecord({
     statusCode: 'PENDING',
     status: 'Inväntar godkännande'
-  }), { doorCode: '125456' });
-  assert.doesNotMatch(mail.html, /125456/);
-  assert.doesNotMatch(mail.body, /125456/);
+  }), { doorCode: '135790' });
+  assert.doesNotMatch(mail.html, /135790/);
+  assert.doesNotMatch(mail.body, /135790/);
 });
 
 test('dörrkoden läcker inte till verifierings-, tillvals- eller förfrågningsmejl', () => {
   const previous = process.env.DOOR_CODE;
-  process.env.DOOR_CODE = '125456';
+  process.env.DOOR_CODE = '135790';
   try {
     const verification = buildAddonVerificationMail(realRecord(), '123456');
-    assert.doesNotMatch(verification.html, /125456/);
-    assert.doesNotMatch(verification.body, /125456/);
+    assert.doesNotMatch(verification.html, /135790/);
+    assert.doesNotMatch(verification.body, /135790/);
 
     const confirmation = buildAddonConfirmation(realRecord(), {
       orderId: 'ao-1', lines: [{ label: 'Ved', amount: 350 }], totalOre: 35000, status: 'PAID'
     });
-    assert.doesNotMatch(confirmation.html, /125456/);
-    assert.doesNotMatch(confirmation.body, /125456/);
+    assert.doesNotMatch(confirmation.html, /135790/);
+    assert.doesNotMatch(confirmation.body, /135790/);
 
     const request = buildAddonRequestNotifications(realRecord(), {
       requestId: 'ar-1', lines: [{ label: 'Ved' }], message: 'Vill boka ved'
     });
-    assert.doesNotMatch(request.host.html, /125456/);
-    assert.doesNotMatch(request.guest.html, /125456/);
+    assert.doesNotMatch(request.host.html, /135790/);
+    assert.doesNotMatch(request.guest.html, /135790/);
   } finally {
     if (previous === undefined) delete process.env.DOOR_CODE;
     else process.env.DOOR_CODE = previous;
@@ -167,14 +182,14 @@ test('PDF-modellen använder rekonstruerade tillval men innehåller aldrig dörr
   ]);
   assert.equal(confirmation.price.addonsTotal, 4850);
   assert.equal(confirmation.price.total, 11850);
-  assert.doesNotMatch(JSON.stringify(confirmation), /125456/);
+  assert.doesNotMatch(JSON.stringify(confirmation), /135790/);
 
   const quote = buildQuoteModel(normalizeBooking(realRecord({
     statusCode: 'PENDING',
     status: 'Inväntar godkännande'
   })), { now: new Date('2026-11-26T11:00:00Z') });
   assert.equal(quote.addons.length, 5);
-  assert.doesNotMatch(JSON.stringify(quote), /125456/);
+  assert.doesNotMatch(JSON.stringify(quote), /135790/);
 });
 
 test('konflikt flaggas och bekräftelsen blockeras i stället för att skicka fel tillval', () => {
