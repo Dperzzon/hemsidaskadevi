@@ -11,7 +11,8 @@ function navItem(href, label, active) {
 function layout(options) {
   const {
     title, active, principal, demo, csrfToken, content, bodyClass = '',
-    writesEnabled = true
+    writesEnabled = true,
+    standaloneQuotesEnabled = process.env.ADMIN_STANDALONE_QUOTES_ENABLED === '1'
   } = options;
   const demoBanner = demo
     ? `<div class="demo-banner" role="status">` +
@@ -53,6 +54,7 @@ function layout(options) {
         ${navItem('/admin', 'Översikt', active)}
         ${navItem('/admin/bookings', 'Bokningar', active)}
         ${navItem('/admin/bookings/new', 'Ny bokning', active)}
+        ${standaloneQuotesEnabled ? navItem('/admin/quotes', 'Offerter', active) : ''}
         ${navItem('/admin/calendar', 'Kalender', active)}
         ${navItem('/admin/direct-booking', 'Direktbokning', active)}
       </nav>

@@ -41,6 +41,9 @@ param enableBookingWrites bool = false
 @description('Köar adminutlösta bekräftelse- och avbokningsmejl till utkorgen. Kräver att Logic App är aktiverad för leverans.')
 param enableMailOutbox bool = false
 
+@description('Aktiverar fristående offerter i adminportalen. Ska vara false tills funktionen granskats och uttryckligen godkänts.')
+param enableStandaloneQuotes bool = false
+
 @description('Key Vault som innehåller Airbnb-kalenderns hemliga adress.')
 param keyVaultName string = 'kv-skadevi-prod'
 
@@ -162,6 +165,10 @@ resource adminApp 'Microsoft.Web/sites@2024-11-01' = {
   {
     name: 'ADMIN_MAIL_OUTBOX_ENABLED'
     value: enableMailOutbox ? '1' : '0'
+  }
+  {
+    name: 'ADMIN_STANDALONE_QUOTES_ENABLED'
+    value: enableStandaloneQuotes ? '1' : '0'
   }
         {
           name: 'ADMIN_REQUIRE_AIRBNB_CHECK'

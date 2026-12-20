@@ -1274,6 +1274,7 @@ async function createManualBooking(repo, principal, body, options = {}, context 
     idempotencyKey: rowKey,
     rowKey,
     reference,
+    sourceQuoteNumber: cleanString(body.sourceQuoteNumber, 120),
     blockId: validated.mode === 'block' ? reference : '',
     bufferNightsMode: validated.record.bufferNightsMode ?? 'manual',
     bufferNights: [],

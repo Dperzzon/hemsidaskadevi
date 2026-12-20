@@ -64,10 +64,35 @@ const {
   requestRefundSync,
   recordRefund
 } = require('./refund-service');
+const {
+  renderQuotesList,
+  renderQuoteForm,
+  renderQuoteDetail,
+  renderQuoteSend
+} = require('./views/quotes');
+const {
+  QuoteError,
+  normalizeQuoteInput,
+  computeQuote,
+  addDays,
+  QUOTE_VALID_DAYS
+} = require('./quotes/model');
+const {
+  listQuotes,
+  getQuoteDetail,
+  createQuote,
+  updateQuote,
+  changeQuoteStatus,
+  duplicateQuote,
+  sendQuote,
+  getQuoteEmailPreview,
+  buildQuotePdf,
+  linkQuoteToBooking
+} = require('./quotes/service');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
-const MAX_BODY = 16 * 1024;
+const MAX_BODY = 64 * 1024;
 
 const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
@@ -285,7 +310,8 @@ function serviceOptions(context) {
     stripeMode: context.stripeMode,
     paymentLinkTtlMs: context.paymentLinkTtlMs,
     publicBaseUrl: context.publicBaseUrl,
-    resendDelivery: context.resendDelivery
+    resendDelivery: context.resendDelivery,
+    rules: context.rules
   };
 }
 
@@ -369,10 +395,51 @@ async function handleApi(req, res, url, context) {
     if (!guardWrite(req, res, context)) return;
     const parsed = await readBodyOrError(req, res);
     if (!parsed) return;
-    const result = await createManualBooking(repository, principal, parsed.body, {
+    const sourceQuoteNumber = String(parsed.body.sourceQuoteNumber ?? '').trim();
+    if (sourceQuoteNumber) {
+      if (context.standaloneQuotesEnabled !== true) {
+        sendJson(req, res, 404, { error: 'Offertfunktionen är inte aktiverad.' });
+        return;
+      }
+      const quoteDetail = await getQuoteDetail(repository, sourceQuoteNumber, {
+        ...serviceOptions(context),
+        now
+      });
+      if (!quoteDetail.computed.convertible) {
+        sendJson(req, res, 409, {
+          error: quoteDetail.computed.conversionBlockReason || 'Offerten kan inte omvandlas automatiskt till en bokning.',
+          code: 'QUOTE_NOT_CONVERTIBLE'
+        });
+        return;
+      }
+      if (quoteDetail.quote.linkedBookingReference) {
+        sendJson(req, res, 409, {
+          error: `Offerten är redan kopplad till bokning ${quoteDetail.quote.linkedBookingReference}.`,
+          code: 'QUOTE_ALREADY_CONVERTED'
+        });
+        return;
+      }
+    }
+    const result = await createManualBooking(repository, principal, {
+      ...parsed.body,
+      sourceQuoteNumber
+    }, {
       ...serviceOptions(context),
       idempotencyKey: req.headers['idempotency-key']
     }, { warn: context.warn });
+    if (result.status === 201 && sourceQuoteNumber && result.jsonBody?.reference) {
+      try {
+        await linkQuoteToBooking(
+          repository,
+          principal,
+          sourceQuoteNumber,
+          result.jsonBody.reference,
+          { ...serviceOptions(context), now }
+        );
+      } catch (error) {
+        context.warn?.(`Kunde inte länka offert ${sourceQuoteNumber} till bokning ${result.jsonBody.reference}: ${error.message}`);
+      }
+    }
     sendJson(req, res, result.status, result.jsonBody);
     return;
   }
@@ -829,6 +896,166 @@ async function handleApi(req, res, url, context) {
     return;
   }
 
+  if (pathname.startsWith('/api/admin/quotes') && context.standaloneQuotesEnabled !== true) {
+    sendJson(req, res, 404, { error: 'Offertfunktionen är inte aktiverad.' });
+    return;
+  }
+
+  if (pathname === '/api/admin/quotes/price-preview' && req.method === 'POST') {
+    if (!guardWrite(req, res, context)) return;
+    const parsed = await readBodyOrError(req, res);
+    if (!parsed) return;
+    const normalized = normalizeQuoteInput(parsed.body, { now });
+    const computed = computeQuote(normalized);
+    sendJson(req, res, 200, {
+      totalNet: computed.totals.totalNet,
+      totalVat: computed.totals.totalVat,
+      totalGross: computed.totals.totalGross,
+      vatMissing: computed.vatMissing,
+      rows: computed.rows.map((row) => ({
+        id: row.id,
+        label: row.label,
+        quantity: row.quantity,
+        unitPrice: row.unitPrice,
+        amount: row.amount,
+        vatRate: row.vatRate
+      }))
+    });
+    return;
+  }
+
+  if (pathname === '/api/admin/quotes' && req.method === 'GET') {
+    const filters = {
+      q: url.searchParams.get('q') ?? '',
+      status: url.searchParams.get('status') ?? 'ALL',
+      category: url.searchParams.get('category') ?? 'ALL',
+      sort: url.searchParams.get('sort') ?? 'updated'
+    };
+    const result = await listQuotes(repository, filters, { now });
+    sendJson(req, res, 200, {
+      quotes: result.quotes.map((item) => {
+        const summary = { ...item };
+        delete summary.quote;
+        return summary;
+      }),
+      totalCount: result.totalCount,
+      counts: result.counts
+    });
+    return;
+  }
+
+  if (pathname === '/api/admin/quotes' && req.method === 'POST') {
+    if (!guardWrite(req, res, context)) return;
+    const parsed = await readBodyOrError(req, res);
+    if (!parsed) return;
+    const result = await createQuote(repository, principal, parsed.body, {
+      ...serviceOptions(context),
+      now,
+      idempotencyKey: req.headers['idempotency-key'] ?? parsed.body.idempotencyKey
+    });
+    sendJson(req, res, result.duplicate ? 200 : 201, {
+      quoteNumber: result.quote.quoteNumber,
+      duplicate: result.duplicate === true
+    });
+    return;
+  }
+
+  const quoteStatusMatch = /^\/api\/admin\/quotes\/([^/]+)\/status$/.exec(pathname);
+  if (quoteStatusMatch && req.method === 'PATCH') {
+    if (!guardWrite(req, res, context)) return;
+    const parsed = await readBodyOrError(req, res);
+    if (!parsed) return;
+    const result = await changeQuoteStatus(
+      repository,
+      principal,
+      decodeURIComponent(quoteStatusMatch[1]),
+      parsed.body,
+      { ...serviceOptions(context), now }
+    );
+    sendJson(req, res, 200, {
+      quoteNumber: result.quote.quoteNumber,
+      status: result.quote.status,
+      etag: result.etag
+    });
+    return;
+  }
+
+  const quoteSendMatch = /^\/api\/admin\/quotes\/([^/]+)\/send$/.exec(pathname);
+  if (quoteSendMatch && req.method === 'POST') {
+    if (!guardWrite(req, res, context)) return;
+    const parsed = await readBodyOrError(req, res);
+    if (!parsed) return;
+    const result = await sendQuote(
+      repository,
+      principal,
+      decodeURIComponent(quoteSendMatch[1]),
+      parsed.body,
+      { ...serviceOptions(context), now }
+    );
+    sendJson(req, res, 200, result);
+    return;
+  }
+
+  const quoteDuplicateMatch = /^\/api\/admin\/quotes\/([^/]+)\/duplicate$/.exec(pathname);
+  if (quoteDuplicateMatch && req.method === 'POST') {
+    if (!guardWrite(req, res, context)) return;
+    const parsed = await readBodyOrError(req, res, true);
+    if (!parsed) return;
+    const result = await duplicateQuote(
+      repository,
+      principal,
+      decodeURIComponent(quoteDuplicateMatch[1]),
+      { ...serviceOptions(context), now }
+    );
+    sendJson(req, res, 201, { quoteNumber: result.quote.quoteNumber });
+    return;
+  }
+
+  const quotePdfMatch = /^\/api\/admin\/quotes\/([^/]+)\/pdf$/.exec(pathname);
+  if (quotePdfMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+    const quoteNumber = decodeURIComponent(quotePdfMatch[1]);
+    const version = url.searchParams.get('version') ?? '';
+    const document = await buildQuotePdf(repository, quoteNumber, version, {
+      ...serviceOptions(context),
+      now
+    });
+    sendPdf(req, res, document);
+    return;
+  }
+
+  const quoteDetailMatch = /^\/api\/admin\/quotes\/([^/]+)$/.exec(pathname);
+  if (quoteDetailMatch && req.method === 'GET') {
+    const detail = await getQuoteDetail(repository, decodeURIComponent(quoteDetailMatch[1]), {
+      ...serviceOptions(context),
+      now
+    });
+    sendJson(req, res, 200, {
+      quoteNumber: detail.quote.quoteNumber,
+      quote: detail.quote,
+      computed: detail.computed,
+      availability: detail.availability,
+      versions: detail.versions,
+      history: detail.history,
+      outbox: detail.outbox,
+      etag: detail.raw.etag
+    });
+    return;
+  }
+  if (quoteDetailMatch && req.method === 'PATCH') {
+    if (!guardWrite(req, res, context)) return;
+    const parsed = await readBodyOrError(req, res);
+    if (!parsed) return;
+    const result = await updateQuote(
+      repository,
+      principal,
+      decodeURIComponent(quoteDetailMatch[1]),
+      parsed.body,
+      { ...serviceOptions(context), now, expectedEtag: parsed.body.expectedEtag ?? context.expectedEtag }
+    );
+    sendJson(req, res, 200, { quoteNumber: result.quote.quoteNumber, etag: result.etag });
+    return;
+  }
+
   if (pathname.startsWith('/api/admin/')) {
     sendJson(req, res, 404, { error: 'API-endpointen hittades inte.' });
     return;
@@ -859,6 +1086,7 @@ function createAdminRequestListener(options = {}) {
       ? process.env.ADMIN_REQUIRE_AIRBNB_CHECK !== '0'
       : false);
   const outboxEnabled = options.outboxEnabled ?? process.env.ADMIN_MAIL_OUTBOX_ENABLED === '1';
+  const standaloneQuotesEnabled = options.standaloneQuotesEnabled ?? process.env.ADMIN_STANDALONE_QUOTES_ENABLED === '1';
   const stripeEnabled = options.stripeEnabled ?? process.env.STRIPE_ENABLED === '1';
   const stripeSwishEnabled = options.stripeSwishEnabled ?? process.env.STRIPE_SWISH_ENABLED === '1';
   const stripeMode = options.stripeMode ?? (
@@ -980,6 +1208,7 @@ function createAdminRequestListener(options = {}) {
           availability: options.availability,
           resendDelivery: options.resendDelivery,
           rules: options.rules,
+          standaloneQuotesEnabled,
           warn
         });
         return;
@@ -1028,6 +1257,57 @@ function createAdminRequestListener(options = {}) {
             principal,
             demo,
             csrfToken
+          }));
+          return;
+        }
+        const fromQuote = String(url.searchParams.get('fromQuote') ?? '').trim();
+        if (fromQuote) {
+          if (standaloneQuotesEnabled !== true) {
+            sendHtml(req, res, 404, renderErrorPage({
+              status: 404,
+              message: 'Offertfunktionen är inte aktiverad.',
+              principal, demo, csrfToken
+            }));
+            return;
+          }
+          let detail;
+          try {
+            detail = await getQuoteDetail(repository, fromQuote, {
+              now,
+              availabilityHandler: options.availabilityHandler,
+              availability: options.availability,
+              requireAirbnbCheck,
+              rules: options.rules,
+              outboxEnabled
+            });
+          } catch (error) {
+            if (!(error instanceof QuoteError)) throw error;
+            sendHtml(req, res, error.status, renderErrorPage({
+              status: error.status,
+              message: error.message,
+              principal, demo, csrfToken
+            }));
+            return;
+          }
+          if (!detail.computed.convertible) {
+            sendHtml(req, res, 409, renderErrorPage({
+              status: 409,
+              message: detail.computed.conversionBlockReason || 'Offerten kan inte omvandlas automatiskt till en bokning. Hantera bokningen manuellt.',
+              principal, demo, csrfToken
+            }));
+            return;
+          }
+          if (detail.quote.linkedBookingReference) {
+            sendHtml(req, res, 409, renderErrorPage({
+              status: 409,
+              message: `Offerten är redan kopplad till bokning ${detail.quote.linkedBookingReference}.`,
+              principal, demo, csrfToken
+            }));
+            return;
+          }
+          sendHtml(req, res, 200, renderNewBooking({
+            principal, demo, csrfToken, writesEnabled, outboxEnabled,
+            prefill: detail.quote
           }));
           return;
         }
@@ -1083,6 +1363,219 @@ function createAdminRequestListener(options = {}) {
         return;
       }
 
+      if (url.pathname === '/admin/quotes' || url.pathname === '/admin/quotes/') {
+        if (standaloneQuotesEnabled !== true) {
+          sendHtml(req, res, 404, renderErrorPage({
+            status: 404, message: 'Sidan hittades inte.', principal, demo, csrfToken
+          }));
+          return;
+        }
+        const filters = {
+          q: url.searchParams.get('q') ?? '',
+          status: url.searchParams.get('status') ?? 'ALL',
+          category: url.searchParams.get('category') ?? 'ALL',
+          sort: url.searchParams.get('sort') ?? 'updated',
+          dir: url.searchParams.get('dir') ?? 'desc'
+        };
+        const result = await listQuotes(repository, filters, { now });
+        let bookingQuotes = [];
+        try {
+          const all = await repository.allBookings(now);
+          bookingQuotes = all
+            .filter((booking) => !booking.isBlock && booking.reference)
+            .slice(0, 50)
+            .map((booking) => ({
+              reference: booking.reference,
+              guestName: booking.guestName,
+              arrival: booking.arrival,
+              departure: booking.departure,
+              total: booking.total,
+              statusCode: booking.statusCode,
+              statusLabel: booking.statusLabel
+            }));
+        } catch {
+          bookingQuotes = [];
+        }
+        sendHtml(req, res, 200, renderQuotesList({
+          quotes: result.quotes.map((item) => {
+            const summary = { ...item };
+            delete summary.quote;
+            return summary;
+          }),
+          filters,
+          counts: result.counts,
+          totalCount: result.totalCount,
+          bookingQuotes,
+          principal, demo, csrfToken, writesEnabled, standaloneQuotesEnabled
+        }));
+        return;
+      }
+
+      if (url.pathname === '/admin/quotes/new' || url.pathname === '/admin/quotes/new/') {
+        if (standaloneQuotesEnabled !== true) {
+          sendHtml(req, res, 404, renderErrorPage({
+            status: 404, message: 'Sidan hittades inte.', principal, demo, csrfToken
+          }));
+          return;
+        }
+        if (!principal.roles?.includes('Owner')) {
+          sendHtml(req, res, 403, renderErrorPage({
+            status: 403, message: 'Endast Owner kan skapa offerter.', principal, demo, csrfToken
+          }));
+          return;
+        }
+        const today = todayKey(now);
+        const quote = {
+          quoteNumber: '',
+          status: 'DRAFT',
+          version: 1,
+          lastSentVersion: 0,
+          quoteDate: today,
+          validUntil: addDays(today, QUOTE_VALID_DAYS),
+          category: 'LODGING',
+          customer: {},
+          addons: {},
+          standardVat: {},
+          manualLines: [],
+          useStandardPricing: false
+        };
+        const computed = computeQuote(quote);
+        sendHtml(req, res, 200, renderQuoteForm({
+          quote,
+          computed,
+          item: null,
+          availability: {
+            status: 'no_dates',
+            label: 'Datum ej fastställda',
+            message: 'Inga fastställda datum. Tillgängligheten kan kontrolleras när datum har angetts, men kan alltid förändras fram till faktisk bokningsbekräftelse.'
+          },
+          etag: '',
+          isNew: true,
+          principal, demo, csrfToken, writesEnabled, standaloneQuotesEnabled
+        }));
+        return;
+      }
+
+      const quoteEditMatch = /^\/admin\/quotes\/([^/]+)\/edit$/.exec(url.pathname);
+      if (quoteEditMatch) {
+        if (standaloneQuotesEnabled !== true) {
+          sendHtml(req, res, 404, renderErrorPage({
+            status: 404, message: 'Sidan hittades inte.', principal, demo, csrfToken
+          }));
+          return;
+        }
+        if (!principal.roles?.includes('Owner')) {
+          sendHtml(req, res, 403, renderErrorPage({
+            status: 403, message: 'Endast Owner kan redigera offerter.', principal, demo, csrfToken
+          }));
+          return;
+        }
+        const quoteNumber = decodeURIComponent(quoteEditMatch[1]);
+        let detail;
+        try {
+          detail = await getQuoteDetail(repository, quoteNumber, {
+            now,
+            availabilityHandler: options.availabilityHandler,
+            availability: options.availability,
+            requireAirbnbCheck,
+            rules: options.rules,
+            outboxEnabled
+          });
+        } catch (error) {
+          if (!(error instanceof QuoteError)) throw error;
+          sendHtml(req, res, error.status, renderErrorPage({
+            status: error.status, message: error.message, principal, demo, csrfToken
+          }));
+          return;
+        }
+        sendHtml(req, res, 200, renderQuoteForm({
+          quote: detail.quote,
+          computed: detail.computed,
+          item: detail.item,
+          availability: detail.availability,
+          etag: detail.raw.etag,
+          isNew: false,
+          principal, demo, csrfToken, writesEnabled, standaloneQuotesEnabled
+        }));
+        return;
+      }
+
+      const quoteSendMatch = /^\/admin\/quotes\/([^/]+)\/send$/.exec(url.pathname);
+      if (quoteSendMatch) {
+        if (standaloneQuotesEnabled !== true) {
+          sendHtml(req, res, 404, renderErrorPage({
+            status: 404, message: 'Sidan hittades inte.', principal, demo, csrfToken
+          }));
+          return;
+        }
+        if (!principal.roles?.includes('Owner')) {
+          sendHtml(req, res, 403, renderErrorPage({
+            status: 403, message: 'Endast Owner kan skicka offerter.', principal, demo, csrfToken
+          }));
+          return;
+        }
+        const quoteNumber = decodeURIComponent(quoteSendMatch[1]);
+        let preview;
+        try {
+          preview = await getQuoteEmailPreview(repository, quoteNumber, {
+            subject: url.searchParams.get('subject') ?? '',
+            message: url.searchParams.get('message') ?? ''
+          }, {
+            now,
+            availabilityHandler: options.availabilityHandler,
+            availability: options.availability,
+            requireAirbnbCheck,
+            rules: options.rules,
+            outboxEnabled
+          });
+        } catch (error) {
+          if (!(error instanceof QuoteError)) throw error;
+          sendHtml(req, res, error.status, renderErrorPage({
+            status: error.status, message: error.message, principal, demo, csrfToken
+          }));
+          return;
+        }
+        sendHtml(req, res, 200, renderQuoteSend({
+          preview,
+          etag: preview.etag,
+          principal, demo, csrfToken, writesEnabled, standaloneQuotesEnabled, outboxEnabled
+        }));
+        return;
+      }
+
+      const quoteDetailPageMatch = /^\/admin\/quotes\/([^/]+)$/.exec(url.pathname);
+      if (quoteDetailPageMatch) {
+        if (standaloneQuotesEnabled !== true) {
+          sendHtml(req, res, 404, renderErrorPage({
+            status: 404, message: 'Sidan hittades inte.', principal, demo, csrfToken
+          }));
+          return;
+        }
+        const quoteNumber = decodeURIComponent(quoteDetailPageMatch[1]);
+        let detail;
+        try {
+          detail = await getQuoteDetail(repository, quoteNumber, {
+            now,
+            availabilityHandler: options.availabilityHandler,
+            availability: options.availability,
+            requireAirbnbCheck,
+            rules: options.rules,
+            outboxEnabled
+          });
+        } catch (error) {
+          if (!(error instanceof QuoteError)) throw error;
+          sendHtml(req, res, error.status, renderErrorPage({
+            status: error.status, message: error.message, principal, demo, csrfToken
+          }));
+          return;
+        }
+        sendHtml(req, res, 200, renderQuoteDetail({
+          detail,
+          principal, demo, csrfToken, writesEnabled, standaloneQuotesEnabled, outboxEnabled
+        }));
+        return;
+      }
+
       sendHtml(req, res, 404, renderErrorPage({
         status: 404,
         message: 'Sidan hittades inte.',
@@ -1091,6 +1584,24 @@ function createAdminRequestListener(options = {}) {
         csrfToken
       }));
     } catch (error) {
+      if (error instanceof QuoteError) {
+        if (isApi) {
+          sendJson(req, res, error.status, {
+            error: error.message,
+            code: error.code,
+            ...(error.fields ? { fields: error.fields } : {})
+          });
+        } else {
+          sendHtml(req, res, error.status, renderErrorPage({
+            status: error.status,
+            message: error.message,
+            principal,
+            demo,
+            csrfToken
+          }));
+        }
+        return;
+      }
       if (error instanceof AuthError) {
         if (isApi) {
           sendJson(req, res, error.status, { error: error.message });

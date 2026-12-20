@@ -35,6 +35,7 @@ const {
 const DEFAULT_TABLE = 'bookingrequests';
 const MAX_ROWS = 1000;
 const OUTBOX_SELECT = [
+  'RowKey',
   'reference', 'mailType', 'mailSubject', 'status', 'deliveryStatus', 'resendId',
   'sentAt', 'createdAt', 'updatedAt', 'attemptCount', 'attemptedAt',
   'deliveredAt', 'bouncedAt', 'failedAt', 'complainedAt',
@@ -63,6 +64,58 @@ function missing(message) {
   const cause = new Error(message);
   cause.status = 404;
   return cause;
+}
+
+function quoteEntity(quoteData) {
+  return {
+    PartitionKey: 'quote',
+    RowKey: quoteData.quoteNumber,
+    quoteNumber: quoteData.quoteNumber,
+    status: quoteData.status ?? 'DRAFT',
+    version: Number(quoteData.version ?? 1),
+    lastSentVersion: Number(quoteData.lastSentVersion ?? 0),
+    customerName: quoteData.customer?.name ?? '',
+    customerEmail: quoteData.customer?.email ?? '',
+    company: quoteData.customer?.company ?? '',
+    quoteDate: quoteData.quoteDate ?? '',
+    validUntil: quoteData.validUntil ?? '',
+    category: quoteData.category ?? '',
+    total: Number(quoteData.total ?? 0),
+    createdAt: quoteData.createdAt ?? '',
+    createdBy: quoteData.createdBy ?? '',
+    updatedAt: quoteData.updatedAt ?? '',
+    updatedBy: quoteData.updatedBy ?? '',
+    sentAt: quoteData.sentAt ?? '',
+    sentBy: quoteData.sentBy ?? '',
+    linkedBookingReference: quoteData.linkedBookingReference ?? '',
+    data: JSON.stringify(quoteData)
+  };
+}
+
+function fromQuoteEntity(entity) {
+  if (!entity?.data) return null;
+  try {
+    const quote = JSON.parse(entity.data);
+    return quote && typeof quote === 'object' ? quote : null;
+  } catch {
+    return null;
+  }
+}
+
+function quoteVersionEntity(quoteNumber, version, snapshot) {
+  return {
+    PartitionKey: 'quoteversion',
+    RowKey: `${quoteNumber}-v${version}`,
+    quoteNumber,
+    version: Number(version),
+    sentAt: snapshot.sentAt ?? '',
+    sentBy: snapshot.sentBy ?? '',
+    total: Number(snapshot.total ?? 0),
+    customerName: snapshot.quote?.customer?.name ?? '',
+    customerEmail: snapshot.quote?.customer?.email ?? '',
+    subject: snapshot.subject ?? '',
+    data: JSON.stringify(snapshot)
+  };
 }
 
 function createTableAdminRepository(options = {}) {
@@ -541,6 +594,27 @@ function createTableAdminRepository(options = {}) {
         }))
         .sort((a, b) => String(b.at).localeCompare(String(a.at)));
     },
+    async listOutbox(reference) {
+      const rows = await query(
+        `PartitionKey eq 'outbox' and reference eq '${escapeOData(reference)}'`,
+        OUTBOX_SELECT
+      );
+      return rows.map((row) => ({
+        idempotencyKey: row.RowKey,
+        reference: row.reference,
+        mailType: row.mailType,
+        mailSubject: row.mailSubject,
+        status: row.status,
+        deliveryStatus: row.deliveryStatus,
+        resendId: row.resendId ?? '',
+        sentAt: row.sentAt ?? '',
+        createdAt: row.createdAt ?? '',
+        deliveredAt: row.deliveredAt ?? '',
+        lastEventType: row.lastEventType ?? '',
+        lastEventAt: row.lastEventAt ?? '',
+        attemptCount: Number(row.attemptCount ?? 0)
+      }));
+    },
     async saveOutbox(entry) {
       const result = await request({
         method: 'POST',
@@ -549,6 +623,131 @@ function createTableAdminRepository(options = {}) {
       if (![201, 409].includes(result.status)) {
         throw new Error(`Utkorgsposten kunde inte sparas (${result.status})`);
       }
+      return { duplicate: result.status === 409 };
+    },
+    async nextQuoteNumber(year) {
+      const rowKey = String(year);
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const current = await request({
+          method: 'GET',
+          target: rowTarget('quotecounter', rowKey)
+        });
+        let value = 0;
+        let etag = '*';
+        if (current.status === 200 && current.json) {
+          value = Number(current.json.value ?? 0) || 0;
+          etag = current.json['odata.etag'] ?? current.json.etag ?? '*';
+        } else if (current.status !== 404) {
+          throw new Error(`Offertnumret kunde inte hämtas (${current.status})`);
+        }
+        const next = value + 1;
+        const result = await request({
+          method: current.status === 200 ? 'PUT' : 'POST',
+          target: current.status === 200 ? rowTarget('quotecounter', rowKey) : '',
+          body: {
+            PartitionKey: 'quotecounter',
+            RowKey: rowKey,
+            value: next
+          },
+          ifMatch: etag
+        });
+        if ([200, 201, 204].includes(result.status)) {
+          return `OFF-${year}-${String(next).padStart(3, '0')}`;
+        }
+        if (![409, 412].includes(result.status)) {
+          throw new Error(`Offertnumret kunde inte reserveras (${result.status})`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+      }
+      throw conflict('Offertnumret kunde inte reserveras på grund av samtidiga försök.');
+    },
+    async listQuotes() {
+      const rows = await query("PartitionKey eq 'quote'");
+      return rows.map(fromQuoteEntity).filter(Boolean);
+    },
+    async getQuote(quoteNumber) {
+      const result = await request({
+        method: 'GET',
+        target: rowTarget('quote', quoteNumber)
+      });
+      if (result.status === 404) return null;
+      if (result.status !== 200) {
+        throw new Error(`Offerten kunde inte läsas (${result.status})`);
+      }
+      const quote = fromQuoteEntity(result.json);
+      if (!quote) return null;
+      const etag = result.json['odata.etag'] ?? result.etag ?? '';
+      return { quote, etag };
+    },
+    async createQuote(quoteNumber, quoteData) {
+      const result = await request({
+        method: 'POST',
+        body: quoteEntity({ ...quoteData, quoteNumber })
+      });
+      if (result.status === 409) throw conflict('Offertnumret finns redan.');
+      if (result.status !== 201) {
+        throw new Error(`Offerten kunde inte skapas (${result.status})`);
+      }
+      const etag = result.etag ?? (await this.getQuote(quoteNumber))?.etag ?? '';
+      return { quote: { ...quoteData, quoteNumber }, etag };
+    },
+    async updateQuote(quoteNumber, quoteData, { ifMatch } = {}) {
+      const result = await request({
+        method: 'PUT',
+        target: rowTarget('quote', quoteNumber),
+        body: quoteEntity({ ...quoteData, quoteNumber }),
+        ifMatch: ifMatch ?? '*'
+      });
+      if (result.status === 412 || result.status === 409) throw conflict('ETag-konflikt');
+      if (result.status === 404) throw missing('Offerten hittades inte');
+      if (![200, 204].includes(result.status)) {
+        throw new Error(`Offerten kunde inte uppdateras (${result.status})`);
+      }
+      const etag = result.etag || (await this.getQuote(quoteNumber))?.etag || '';
+      return { quote: { ...quoteData, quoteNumber }, etag };
+    },
+    async saveQuoteVersion(quoteNumber, version, snapshot) {
+      const result = await request({
+        method: 'POST',
+        body: quoteVersionEntity(quoteNumber, version, snapshot)
+      });
+      if (result.status === 409) return { duplicate: true };
+      if (result.status !== 201) {
+        throw new Error(`Offertversionen kunde inte sparas (${result.status})`);
+      }
+      return { duplicate: false };
+    },
+    async getQuoteVersion(quoteNumber, version) {
+      const result = await request({
+        method: 'GET',
+        target: rowTarget('quoteversion', `${quoteNumber}-v${version}`)
+      });
+      if (result.status === 404) return null;
+      if (result.status !== 200 || !result.json?.data) {
+        throw new Error(`Offertversionen kunde inte läsas (${result.status})`);
+      }
+      try {
+        return JSON.parse(result.json.data);
+      } catch {
+        return null;
+      }
+    },
+    async listQuoteVersions(quoteNumber) {
+      const rows = await query(
+        `PartitionKey eq 'quoteversion' and quoteNumber eq '${escapeOData(quoteNumber)}'`
+      );
+      return rows
+        .map((row) => ({
+          quoteNumber: row.quoteNumber,
+          version: Number(row.version ?? 0),
+          sentAt: row.sentAt ?? '',
+          sentBy: row.sentBy ?? '',
+          total: Number(row.total ?? 0),
+          customerName: row.customerName ?? '',
+          customerEmailMasked: String(row.customerEmail ?? '').replace(/^(.).*(@.*)$/, (_m, a, b) => `${a}***${b}`),
+          subject: row.subject ?? ''
+        }))
+        .sort((a, b) => b.version - a.version);
     },
     async cancelPendingOutbox(reference, options = {}) {
       const mailTypes = Array.isArray(options.mailTypes) ? options.mailTypes : [];

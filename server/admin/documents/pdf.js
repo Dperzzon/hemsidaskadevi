@@ -106,6 +106,15 @@ function drawMeta(ctx) {
   const left = ctx.doc.page.margins.left;
   const width = contentWidth(ctx);
   const half = (width - 24) / 2;
+  if (ctx.model.standalone) {
+    drawFactGrid(ctx, [
+      ['Offertnummer', ctx.model.documentNumber],
+      ['Offertdatum', ctx.model.issuedDate],
+      ['Giltig till', ctx.model.validUntilText || '—'],
+      ['Version', String(ctx.model.version || 1)]
+    ]);
+    return;
+  }
   const rows = ctx.model.kind === DOCUMENT_KINDS.QUOTE
     ? [
       ['Utfärdandedatum', ctx.model.issuedDate],
@@ -342,7 +351,198 @@ function drawContact(ctx) {
   ]);
 }
 
+function drawTextBlock(ctx, title, text, options = {}) {
+  if (!text) return;
+  drawSectionTitle(ctx, title);
+  const paragraphs = String(text).split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
+  for (const paragraph of paragraphs) {
+    for (const line of paragraph.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      drawParagraph(ctx, trimmed, {
+        size: options.size ?? 10,
+        lineGap: 1.5,
+        after: 1,
+        color: options.color ?? COLORS.ink,
+        font: options.font ?? FONTS.serif
+      });
+    }
+    setY(ctx, ctx.y + 3);
+  }
+}
+
+function drawStandalonePriceTable(ctx) {
+  const left = ctx.doc.page.margins.left;
+  const width = contentWidth(ctx);
+  const columns = [
+    { key: 'label', label: 'Beskrivning', width: width - 34 - 82 - 58 - 86, align: 'left' },
+    { key: 'quantity', label: 'Antal', width: 34, align: 'right' },
+    { key: 'unitPrice', label: 'À-pris', width: 82, align: 'right' },
+    { key: 'vat', label: 'Moms', width: 58, align: 'right' },
+    { key: 'amount', label: 'Summa', width: 86, align: 'right' }
+  ];
+  function header() {
+    const height = 20;
+    ensureSpace(ctx, height + 18);
+    ctx.doc.rect(left, ctx.y - 3, width, height).fill(COLORS.band);
+    let x = left + 8;
+    for (const column of columns) {
+      ctx.doc.font(FONTS.sansBold).fontSize(7.5).fillColor(COLORS.muted)
+        .text(column.label.toUpperCase(), x, ctx.y + 4, {
+          width: column.width - 12,
+          align: column.align
+        });
+      x += column.width;
+    }
+    setY(ctx, ctx.y + height);
+  }
+  header();
+  for (const row of ctx.model.price.rows) {
+    const isSummary = ['subtotal', 'vat', 'total'].includes(row.kind);
+    const vatText = row.kind === 'total' || row.kind === 'subtotal'
+      ? ''
+      : (row.vatRate === null || row.vatRate === undefined
+        ? '—'
+        : `${row.vatRate} % ${row.vatIncluded ? 'inkl.' : 'exkl.'}`);
+    const label = row.label || 'Prisrad';
+    const subParts = [row.description, row.note].filter(Boolean);
+    const subText = subParts.join(' · ');
+    ctx.doc.font(isSummary ? FONTS.serifBold : FONTS.serif).fontSize(isSummary ? 11 : 10);
+    const labelHeight = ctx.doc.heightOfString(label, { width: columns[0].width - 12, lineGap: 1 });
+    let subHeight = 0;
+    if (subText) {
+      ctx.doc.font(FONTS.sans).fontSize(8);
+      subHeight = ctx.doc.heightOfString(subText, { width: columns[0].width - 12, lineGap: 1 }) + 2;
+    }
+    const rowHeight = Math.max(20, labelHeight + subHeight + 8);
+    if (ctx.y + rowHeight > pageBottom(ctx)) {
+      ctx.doc.addPage();
+      drawContinuationHeader(ctx);
+      header();
+    }
+    if (row.total) {
+      ctx.doc.rect(left - 8, ctx.y - 5, width + 16, rowHeight).fill(COLORS.band);
+    }
+    let x = left + 8;
+    ctx.doc.font(isSummary ? FONTS.serifBold : FONTS.serif)
+      .fontSize(isSummary ? 11 : 10).fillColor(COLORS.ink)
+      .text(label, x, ctx.y + 3, { width: columns[0].width - 12, lineGap: 1 });
+    if (subText) {
+      ctx.doc.font(FONTS.sans).fontSize(8).fillColor(COLORS.muted)
+        .text(subText, x, ctx.y + 3 + labelHeight + 1, { width: columns[0].width - 12, lineGap: 1 });
+    }
+    x += columns[0].width;
+    const values = [
+      row.kind === 'subtotal' || row.kind === 'vat' || row.kind === 'total' ? '' : String(row.quantity),
+      row.kind === 'subtotal' || row.kind === 'vat' || row.kind === 'total' ? '' : formatMoney(row.unitPrice),
+      vatText,
+      formatMoney(row.amount)
+    ];
+    for (let index = 0; index < 4; index++) {
+      const column = columns[index + 1];
+      ctx.doc.font(isSummary ? FONTS.serifBold : FONTS.serif)
+        .fontSize(isSummary ? 11 : 10).fillColor(COLORS.ink)
+        .text(values[index], x, ctx.y + 3, {
+          width: column.width - 12,
+          align: column.align,
+          lineGap: 1
+        });
+      x += column.width;
+    }
+    setY(ctx, ctx.y + rowHeight);
+    ctx.doc.moveTo(left, ctx.y - 3).lineTo(left + width, ctx.y - 3)
+      .lineWidth(0.4).strokeColor(COLORS.line).stroke();
+  }
+  setY(ctx, ctx.y + 4);
+}
+
+function drawStandaloneQuoteBody(ctx) {
+  const customer = ctx.model.guest;
+  drawSectionTitle(ctx, 'Kund');
+  const customerFacts = [
+    ['Namn', customer.name || '—'],
+    ['E-post', customer.email || '—'],
+    ['Telefon', customer.phone || '—']
+  ];
+  if (customer.company) customerFacts.splice(1, 0, ['Företag', customer.company]);
+  if (customer.invoiceAddress) customerFacts.push(['Fakturaadress', customer.invoiceAddress]);
+  drawFactGrid(ctx, customerFacts);
+
+  drawSectionTitle(ctx, 'Arrangemang och vistelse');
+  const event = ctx.model.event;
+  const stay = ctx.model.stay;
+  const arrangementFacts = [
+    ['Typ av arrangemang', event.categoryLabel || '—'],
+    ['Rubrik', event.title || '—']
+  ];
+  if (stay.hasDates) {
+    arrangementFacts.push(
+      ['Ankomst', stay.arrivalText],
+      ['Avresa', stay.departureText],
+      ['Antal nätter', String(stay.nights)],
+      ['Antal gäster', String(stay.guests)]
+    );
+  } else {
+    arrangementFacts.push(
+      ['Datum', 'Ej fastställt'],
+      ['Antal gäster', String(stay.guests || 0)]
+    );
+  }
+  if (stay.overnightGuests) arrangementFacts.push(['Övernattande gäster', String(stay.overnightGuests)]);
+  if (event.eventDates) arrangementFacts.push(['Arrangemangsdatum', event.eventDates]);
+  if (event.eventStartText) arrangementFacts.push(['Arrangemang från', event.eventStartText]);
+  if (event.eventEndText) arrangementFacts.push(['Arrangemang till', event.eventEndText]);
+  drawFactGrid(ctx, arrangementFacts);
+  if (event.stayDescription) {
+    drawParagraph(ctx, event.stayDescription, { size: 10.5, lineGap: 2, after: 4 });
+  }
+
+  if (ctx.model.intro) {
+    drawSectionTitle(ctx, 'Introduktion');
+    drawParagraph(ctx, ctx.model.intro, { size: 10.5, lineGap: 2, after: 4 });
+  }
+  if (ctx.model.description) {
+    drawSectionTitle(ctx, 'Beskrivning av erbjudandet');
+    drawParagraph(ctx, ctx.model.description, { size: 10.5, lineGap: 2, after: 4 });
+  }
+
+  drawSectionTitle(ctx, 'Priser');
+  if (ctx.model.price.rows.length) {
+    drawStandalonePriceTable(ctx);
+  } else {
+    drawParagraph(ctx, 'Inga prisrader angivna.', { size: 9.5, color: COLORS.muted, font: FONTS.sans });
+  }
+  for (const note of ctx.model.price.notes) {
+    drawParagraph(ctx, note, { size: 8.5, color: COLORS.muted, font: FONTS.sans, after: 2 });
+  }
+
+  drawTextBlock(ctx, 'Vad som ingår', ctx.model.included);
+  drawTextBlock(ctx, 'Vad som inte ingår', ctx.model.notIncluded);
+  drawTextBlock(ctx, 'Specialöverenskommelser', ctx.model.specialTerms);
+  drawTextBlock(ctx, 'Viktig information', ctx.model.importantInfo);
+  drawTextBlock(ctx, 'Kommentarer', ctx.model.comments);
+
+  drawSectionTitle(ctx, 'Villkor och betalningsinformation');
+  drawTerms(ctx);
+
+  drawSectionTitle(ctx, 'Kontakt');
+  drawContact(ctx);
+
+  setY(ctx, ctx.y + 6);
+  drawNoticeBox(ctx, ctx.model.disclaimer);
+  drawParagraph(ctx, ctx.model.closing, {
+    size: 11,
+    font: FONTS.serifItalic,
+    color: COLORS.ink,
+    after: 4
+  });
+}
+
 function drawDocumentBody(ctx) {
+  if (ctx.model.standalone) {
+    drawStandaloneQuoteBody(ctx);
+    return;
+  }
   drawSectionTitle(ctx, 'Gäst och kontaktuppgifter');
   const guestFacts = [
     ['Namn', ctx.model.guest.name],

@@ -29,7 +29,19 @@ function createDemoRepository(options = {}) {
   const directBooking = new Map();
   const history = [];
   const outbox = [];
+  const quotes = new Map();
+  const quoteVersions = new Map();
+  const quoteCounters = new Map();
   let syncStatus = null;
+
+  function quoteEtag(quote) {
+    const digest = require('node:crypto')
+      .createHash('sha1')
+      .update(JSON.stringify(quote))
+      .digest('hex')
+      .slice(0, 12);
+    return `demo-quote-etag-${quote.quoteNumber}-${quote.version ?? 1}-${digest}`;
+  }
 
   for (const source of DEMO_BOOKINGS) {
     const record = clone(source);
@@ -268,6 +280,11 @@ function createDemoRepository(options = {}) {
       deleteCalendarNight(night, reference, options);
     },
     async appendHistory(entry) {
+      if (entry?.idempotencyKey && history.some((item) => item.idempotencyKey === entry.idempotencyKey)) {
+        const cause = new Error('Historikposten finns redan (409)');
+        cause.status = 409;
+        throw cause;
+      }
       history.push(clone(entry));
     },
     async listHistory(reference) {
@@ -277,7 +294,88 @@ function createDemoRepository(options = {}) {
         .map(clone);
     },
     async saveOutbox(entry) {
+      if (entry?.idempotencyKey && outbox.some((item) => item.idempotencyKey === entry.idempotencyKey)) {
+        return { duplicate: true };
+      }
       outbox.push(clone(entry));
+      return { duplicate: false };
+    },
+    async nextQuoteNumber(year) {
+      const next = (quoteCounters.get(Number(year)) ?? 0) + 1;
+      quoteCounters.set(Number(year), next);
+      return `OFF-${year}-${String(next).padStart(3, '0')}`;
+    },
+    async listQuotes() {
+      return [...quotes.values()].map(clone);
+    },
+    async getQuote(quoteNumber) {
+      const quote = quotes.get(quoteNumber);
+      if (!quote) return null;
+      return { quote: clone(quote), etag: quoteEtag(quote) };
+    },
+    async createQuote(quoteNumber, quoteData) {
+      if (quotes.has(quoteNumber)) {
+        const cause = new Error('Offertnumret finns redan');
+        cause.status = 409;
+        throw cause;
+      }
+      const stored = clone({ ...quoteData, quoteNumber });
+      quotes.set(quoteNumber, stored);
+      return { quote: clone(stored), etag: quoteEtag(stored) };
+    },
+    async updateQuote(quoteNumber, quoteData, { ifMatch } = {}) {
+      const current = quotes.get(quoteNumber);
+      if (!current) {
+        const cause = new Error('Offerten hittades inte');
+        cause.status = 404;
+        throw cause;
+      }
+      if (ifMatch && ifMatch !== quoteEtag(current)) {
+        const cause = new Error('ETag-konflikt');
+        cause.status = 412;
+        throw cause;
+      }
+      const stored = clone({ ...quoteData, quoteNumber });
+      quotes.set(quoteNumber, stored);
+      return { quote: clone(stored), etag: quoteEtag(stored) };
+    },
+    async saveQuoteVersion(quoteNumber, version, snapshot) {
+      const key = `${quoteNumber}-v${version}`;
+      if (quoteVersions.has(key)) return { duplicate: true };
+      quoteVersions.set(key, {
+        quoteNumber,
+        version: Number(version),
+        sentAt: snapshot.sentAt,
+        sentBy: snapshot.sentBy,
+        total: snapshot.total,
+        customerName: snapshot.quote?.customer?.name ?? '',
+        customerEmail: snapshot.quote?.customer?.email ?? '',
+        subject: snapshot.subject ?? '',
+        snapshot: clone(snapshot)
+      });
+      return { duplicate: false };
+    },
+    async getQuoteVersion(quoteNumber, version) {
+      const row = quoteVersions.get(`${quoteNumber}-v${version}`);
+      return row ? clone(row.snapshot) : null;
+    },
+    async listQuoteVersions(quoteNumber) {
+      return [...quoteVersions.values()]
+        .filter((row) => row.quoteNumber === quoteNumber)
+        .sort((a, b) => Number(b.version) - Number(a.version))
+        .map((row) => clone({
+          quoteNumber: row.quoteNumber,
+          version: row.version,
+          sentAt: row.sentAt,
+          sentBy: row.sentBy,
+          total: row.total,
+          customerName: row.customerName,
+          customerEmailMasked: String(row.customerEmail ?? '').replace(/^(.).*(@.*)$/, (_m, a, b) => `${a}***${b}`),
+          subject: row.subject
+        }));
+    },
+    async listOutbox(reference) {
+      return outbox.filter((entry) => entry.reference === reference).map(clone);
     },
     async cancelPendingOutbox(reference, options = {}) {
       const mailTypes = Array.isArray(options.mailTypes) ? options.mailTypes : [];

@@ -11,6 +11,10 @@ const {
   PAYMENT_LABELS
 } = require('../domain');
 const { loadRules } = require('../../booking/rules');
+const {
+  quoteDocumentData,
+  QUOTE_TEMPLATE_VERSION
+} = require('../quotes/model');
 
 const DOCUMENT_KINDS = Object.freeze({
   QUOTE: 'quote',
@@ -244,6 +248,155 @@ function buildQuoteModel(booking, options = {}) {
   return model;
 }
 
+function buildStandaloneQuoteModel(quoteData, computed, options = {}) {
+  const now = options.now ?? new Date();
+  const data = quoteDocumentData(quoteData, computed);
+  const customer = data.customer ?? {};
+  const guest = {
+    name: cleanText(customer.name, 200) || 'Kund',
+    company: cleanText(customer.company, 200),
+    email: cleanText(customer.email, 320),
+    phone: cleanText(customer.phone, 80),
+    invoiceAddress: cleanText(customer.invoiceAddress, 500)
+  };
+  const hasDates = Boolean(data.arrival && data.departure);
+  const availability = options.availability ?? null;
+  const availabilityLine = availability?.message
+    ? availability.message
+    : 'Tillgängligheten kan förändras fram till faktisk bokningsbekräftelse.';
+  const rows = (computed.rows ?? []).map((row) => ({
+    label: cleanText(row.label, 200) || 'Prisrad',
+    description: cleanText(row.description, 500),
+    quantity: numberOrZero(row.quantity),
+    unitPrice: numberOrZero(row.unitPrice),
+    amount: numberOrZero(row.amount),
+    discountPercent: numberOrZero(row.discountPercent),
+    discountAmount: numberOrZero(row.discountAmount),
+    vatRate: row.vatRate,
+    vatIncluded: row.vatIncluded !== false,
+    included: row.included === true,
+    kind: row.kind,
+    total: false
+  }));
+  const totals = computed.totals ?? { totalNet: 0, totalVat: 0, totalGross: 0 };
+  const vatRows = (computed.vatRows ?? []).map((row) => ({
+    rate: numberOrZero(row.rate),
+    net: numberOrZero(row.net),
+    vat: numberOrZero(row.vat),
+    gross: numberOrZero(row.gross)
+  }));
+  const priceRows = rows.map((row) => ({
+    label: row.label,
+    description: row.description,
+    quantity: row.quantity,
+    unitPrice: row.unitPrice,
+    amount: row.amount,
+    discountPercent: row.discountPercent,
+    discountAmount: row.discountAmount,
+    vatRate: row.vatRate,
+    vatIncluded: row.vatIncluded,
+    included: row.included,
+    kind: row.kind,
+    note: row.included ? 'Ingår utan extra kostnad' : ''
+  }));
+  priceRows.push({
+    label: 'Summa exklusive moms',
+    amount: numberOrZero(totals.totalNet),
+    kind: 'subtotal'
+  });
+  if (vatRows.length) {
+    for (const vat of vatRows) {
+      priceRows.push({
+        label: `Moms ${vat.rate} %`,
+        amount: numberOrZero(vat.vat),
+        kind: 'vat'
+      });
+    }
+  } else {
+    priceRows.push({ label: 'Moms', amount: numberOrZero(totals.totalVat), kind: 'vat' });
+  }
+  priceRows.push({
+    label: 'Totalbelopp inklusive moms',
+    amount: numberOrZero(totals.totalGross),
+    kind: 'total',
+    total: true
+  });
+
+  const priceNotes = [];
+  if (priceRows.some((row) => row.vatRate === null)) {
+    priceNotes.push('Momssats saknas på en eller flera rader. Offerten kan inte skickas förrän momssatserna är kontrollerade.');
+  }
+  if (computed.standard?.priceVersion) {
+    priceNotes.push(`Ordinarie boendepris är beräknat med prisversion ${computed.standard.priceVersion}.`);
+  }
+  priceNotes.push('Beloppen anges i svenska kronor. Momssats och momsredovisning följer de valda raderna.');
+
+  return {
+    kind: DOCUMENT_KINDS.QUOTE,
+    standalone: true,
+    templateVersion: cleanText(options.templateVersion ?? QUOTE_TEMPLATE_VERSION, 80),
+    reference: cleanText(quoteData.quoteNumber, 120),
+    documentNumber: cleanText(quoteData.quoteNumber, 120),
+    issuedDate: data.quoteDateText || formatDateKey(todayKey(now), { long: true }),
+    issuedDateKey: data.quoteDate,
+    validUntil: data.validUntil,
+    validUntilText: data.validUntilText,
+    version: numberOrZero(quoteData.version),
+    title: 'OFFERT',
+    headerRight: `Offertnummer: ${cleanText(quoteData.quoteNumber, 120)}`,
+    lead: cleanText(data.eventTitle, 200) || `Offert – ${data.categoryLabel}`,
+    guest,
+    event: {
+      category: data.category,
+      categoryLabel: data.categoryLabel,
+      title: cleanText(data.eventTitle, 200),
+      eventDates: data.eventDates,
+      eventStartText: data.eventStartText,
+      eventEndText: data.eventEndText,
+      stayDescription: data.stayDescription
+    },
+    stay: {
+      arrival: data.arrival,
+      departure: data.departure,
+      arrivalText: data.arrivalText,
+      departureText: data.departureText,
+      nights: data.nights,
+      guests: data.guests,
+      overnightGuests: data.overnightGuests,
+      hasDates
+    },
+    intro: cleanText(data.intro, 4000),
+    description: cleanText(data.description, 8000),
+    included: cleanText(data.included, 4000),
+    notIncluded: cleanText(data.notIncluded, 4000),
+    specialTerms: cleanText(data.specialTerms, 4000),
+    importantInfo: cleanText(data.importantInfo, 4000),
+    comments: cleanText(data.comments, 4000),
+    addons: [],
+    price: {
+      rows: priceRows,
+      vatRows,
+      totals: {
+        totalNet: numberOrZero(totals.totalNet),
+        totalVat: numberOrZero(totals.totalVat),
+        totalGross: numberOrZero(totals.totalGross)
+      },
+      notes: priceNotes
+    },
+    payments: null,
+    terms: cleanText(options.terms ?? '', 12000),
+    termsVersion: cleanText(options.termsVersion ?? '', 80),
+    contact: CONTACT,
+    disclaimer: [
+      'Detta är en offert och inte en bekräftad bokning.',
+      'Offerten låser inte datumen. Bokningen är inte bekräftad förrän Skadevi Herrgård har bekräftat den skriftligt.',
+      availabilityLine
+    ],
+    closing: 'Vi ser fram emot att höra från er.',
+    isDemo: false
+  };
+}
+
 function buildConfirmationModel(booking, options = {}) {
   if (booking.statusCode !== 'CONFIRMED') {
     throw new DocumentError(
@@ -288,6 +441,7 @@ module.exports = {
   priceModel,
   paymentModel,
   buildQuoteModel,
+  buildStandaloneQuoteModel,
   buildConfirmationModel,
   buildDocument,
   loadDocumentRules

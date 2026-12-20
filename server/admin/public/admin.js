@@ -738,11 +738,92 @@
     return Boolean(element && element.checked);
   }
 
+  function quotePayloadFromForm(form) {
+    const standardVat = {};
+    form.querySelectorAll('select[name^="standardVat_"]').forEach((select) => {
+      const id = select.name.slice('standardVat_'.length);
+      const included = form.elements[`standardVatIncluded_${id}`];
+      standardVat[id] = {
+        rate: select.value === '' ? null : Number(select.value),
+        included: included ? included.checked : true
+      };
+    });
+    const manualLines = [...form.querySelectorAll('[data-quote-line]')].map((row, index) => {
+      const value = (selector) => {
+        const element = row.querySelector(selector);
+        return element ? element.value : '';
+      };
+      const flag = (selector) => {
+        const element = row.querySelector(selector);
+        return Boolean(element && element.checked);
+      };
+      return {
+        id: row.dataset.lineId || `manual-${index + 1}`,
+        kind: value('[data-line-kind]'),
+        label: value('[data-line-label]'),
+        description: value('[data-line-description]'),
+        quantity: Number(value('[data-line-quantity]') || 0),
+        unitPrice: Number(value('[data-line-unit-price]') || 0),
+        discountPercent: Number(value('[data-line-discount]') || 0),
+        vatRate: value('[data-line-vat]') === '' ? null : Number(value('[data-line-vat]')),
+        vatIncluded: flag('[data-line-vat-included]'),
+        showOnQuote: flag('[data-line-show]'),
+        internalOnly: flag('[data-line-internal]'),
+        included: flag('[data-line-included]')
+      };
+    });
+    return {
+      customer: {
+        name: formValue(form, 'customerName'),
+        company: formValue(form, 'company'),
+        email: formValue(form, 'email'),
+        phone: formValue(form, 'phone'),
+        invoiceAddress: formValue(form, 'invoiceAddress')
+      },
+      internalNote: formValue(form, 'internalNote'),
+      category: formValue(form, 'category'),
+      eventTitle: formValue(form, 'eventTitle'),
+      quoteDate: formValue(form, 'quoteDate'),
+      validUntil: formValue(form, 'validUntil'),
+      arrival: formValue(form, 'arrival'),
+      departure: formValue(form, 'departure'),
+      guests: Number(formValue(form, 'guests') || 0),
+      overnightGuests: Number(formValue(form, 'overnightGuests') || 0),
+      eventStart: formValue(form, 'eventStart'),
+      eventEnd: formValue(form, 'eventEnd'),
+      eventDates: formValue(form, 'eventDates'),
+      stayDescription: formValue(form, 'stayDescription'),
+      useStandardPricing: checked(form, 'useStandardPricing'),
+      addons: {
+        slutstad: checked(form, 'slutstad'),
+        extrahus: checked(form, 'extrahus'),
+        extrahusNights: Number(formValue(form, 'extrahusNights') || 0),
+        extrahusGuests: Number(formValue(form, 'extrahusGuests') || 0),
+        lakan: checked(form, 'lakan'),
+        linenCount: Number(formValue(form, 'linenCount') || 0),
+        ved: checked(form, 'ved'),
+        tidigIncheckning: checked(form, 'tidigIncheckning'),
+        senUtcheckning: checked(form, 'senUtcheckning')
+      },
+      standardVat,
+      manualLines,
+      intro: formValue(form, 'intro'),
+      description: formValue(form, 'description'),
+      included: formValue(form, 'included'),
+      notIncluded: formValue(form, 'notIncluded'),
+      specialTerms: formValue(form, 'specialTerms'),
+      importantInfo: formValue(form, 'importantInfo'),
+      comments: formValue(form, 'comments'),
+      emailMessage: formValue(form, 'emailMessage')
+    };
+  }
+
   document.querySelectorAll('form[data-admin-form]').forEach((form) => {
     const type = form.dataset.adminForm;
     let manualIdempotencyKey = '';
     let blockIdempotencyKey = '';
     let paymentIdempotencyKey = '';
+    let quoteCreateKey = '';
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       setBusy(form, true);
@@ -939,6 +1020,56 @@
           window.location.href = '/admin/calendar';
           return;
         }
+        if (type === 'quote') {
+          const payload = quotePayloadFromForm(form);
+          const quoteNumber = form.dataset.quoteNumber || '';
+          let data;
+          if (quoteNumber) {
+            data = await api(`/api/admin/quotes/${encodeURIComponent(quoteNumber)}`, {
+              method: 'PATCH',
+              body: { ...payload, expectedEtag: form.dataset.etag || undefined }
+            });
+          } else {
+            if (!quoteCreateKey) quoteCreateKey = crypto.randomUUID();
+            data = await api('/api/admin/quotes', {
+              headers: { 'Idempotency-Key': quoteCreateKey },
+              body: payload
+            });
+          }
+          window.location.href = `/admin/quotes/${encodeURIComponent(data.quoteNumber || quoteNumber)}`;
+          return;
+        }
+        if (type === 'quote-status') {
+          await api(`/api/admin/quotes/${encodeURIComponent(form.dataset.quoteNumber)}/status`, {
+            method: 'PATCH',
+            body: {
+              status: formValue(form, 'status'),
+              reason: formValue(form, 'reason'),
+              expectedEtag: form.dataset.etag || undefined
+            }
+          });
+          window.location.reload();
+          return;
+        }
+        if (type === 'quote-send') {
+          const data = await api(`/api/admin/quotes/${encodeURIComponent(form.dataset.quoteNumber)}/send`, {
+            body: {
+              subject: formValue(form, 'subject'),
+              message: formValue(form, 'message'),
+              expectedEtag: form.dataset.etag || undefined
+            }
+          });
+          if (data?.warning) window.alert(data.warning);
+          window.location.href = `/admin/quotes/${encodeURIComponent(form.dataset.quoteNumber)}`;
+          return;
+        }
+        if (type === 'quote-duplicate') {
+          const data = await api(`/api/admin/quotes/${encodeURIComponent(form.dataset.quoteNumber)}/duplicate`, {
+            body: {}
+          });
+          window.location.href = `/admin/quotes/${encodeURIComponent(data.quoteNumber)}`;
+          return;
+        }
         if (type === 'manual-booking') {
           const modeElement = form.querySelector('input[name="mode"]:checked');
           const mode = modeElement ? modeElement.value : 'booking';
@@ -989,7 +1120,8 @@
             paymentStatus: formValue(form, 'paymentStatus'),
             amountPaid: Number(formValue(form, 'amountPaid') || 0),
             sendGuestEmail: checked(form, 'sendGuestEmail'),
-            latestNote: formValue(form, 'latestNote')
+            latestNote: formValue(form, 'latestNote'),
+            sourceQuoteNumber: formValue(form, 'sourceQuoteNumber')
           };
           const post = (extra = {}) => api('/api/admin/bookings', {
             headers: { 'Idempotency-Key': manualIdempotencyKey },
@@ -1029,6 +1161,52 @@
       } catch (error) {
         showFormError(form, errorText(error));
         setBusy(form, false);
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-quote-add-line]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const form = button.closest('form');
+      const template = document.getElementById('quote-line-template');
+      const container = form?.querySelector('[data-quote-lines]');
+      if (!form || !template || !container) return;
+      const row = template.content.firstElementChild.cloneNode(true);
+      row.dataset.lineId = `manual-${Date.now().toString(36)}`;
+      container.appendChild(row);
+    });
+  });
+
+  document.addEventListener('click', (event) => {
+    const remove = event.target.closest('[data-quote-remove-line]');
+    if (!remove) return;
+    const row = remove.closest('[data-quote-line]');
+    if (row) row.remove();
+  });
+
+  document.querySelectorAll('[data-quote-price-preview]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const form = button.closest('form');
+      const target = form?.querySelector('[data-quote-price-preview-result]');
+      if (!form || !target) return;
+      button.disabled = true;
+      try {
+        const data = await api('/api/admin/quotes/price-preview', { body: quotePayloadFromForm(form) });
+        target.textContent = '';
+        const summary = document.createElement('strong');
+        summary.textContent = `Totalt inkl. moms: ${Number(data.totalGross || 0).toLocaleString('sv-SE')} kr`;
+        const details = document.createElement('span');
+        details.textContent = ` Exkl. moms ${Number(data.totalNet || 0).toLocaleString('sv-SE')} kr · Moms ${Number(data.totalVat || 0).toLocaleString('sv-SE')} kr`;
+        target.append(summary, details);
+        if (Array.isArray(data.vatMissing) && data.vatMissing.length) {
+          const warning = document.createElement('div');
+          warning.textContent = 'Momssats saknas på en eller flera rader. Offerten kan inte skickas förrän momssatserna är valda.';
+          target.append(warning);
+        }
+      } catch (error) {
+        showFormError(form, errorText(error));
+      } finally {
+        button.disabled = false;
       }
     });
   });
