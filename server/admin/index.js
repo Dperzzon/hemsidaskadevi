@@ -915,7 +915,7 @@ async function handleApi(req, res, url, context) {
     const normalized = normalizeQuoteInput({
       ...parsed.body,
       extraGuestRuleVersion: parsed.body.extraGuestRuleVersion === undefined
-        ? 2
+        ? 3
         : parsed.body.extraGuestRuleVersion
     }, { now });
     const computed = computeQuote(normalized);
@@ -1472,7 +1472,7 @@ function createAdminRequestListener(options = {}) {
           standardVat: {},
           manualLines: [],
           useStandardPricing: false,
-          extraGuestRuleVersion: 2,
+          extraGuestRuleVersion: 3,
           extraGuests: 0,
           extraGuestsUnder16: 0
         };

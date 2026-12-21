@@ -29,7 +29,7 @@ function body(overrides = {}) {
     arrival: '2027-06-11',
     departure: '2027-06-13',
     property: 'MAIN_HOUSE',
-    extraGuestRuleVersion: 2,
+    extraGuestRuleVersion: 3,
     guests: 20,
     overnightGuests: 20,
     useStandardPricing: true,
@@ -42,21 +42,21 @@ function body(overrides = {}) {
   };
 }
 
-test('prislistan har 26 inkluderade gäster och 200 kr per extragäst utan åldersgräns', () => {
-  assert.equal(CONFIG.extraGuests.includedGuests, 26);
+test('prislistan har 16 inkluderade gäster och 200 kr per extragäst utan åldersgräns', () => {
+  assert.equal(CONFIG.extraGuests.includedGuests, 16);
   assert.equal(CONFIG.extraGuests.pricePerGuest, 200);
   assert.equal(CONFIG.extraGuests.ageLimitYears, undefined);
-  assert.equal(INCLUDED_GUESTS, 26);
+  assert.equal(INCLUDED_GUESTS, 16);
   assert.equal(DEFAULT_EXTRA_GUEST_PRICE, 200);
 });
 
-test('20, 26, 27, 30 och 40 gäster ger 0, 0, 1, 4 respektive 14 extragäster', () => {
+test('16, 20, 17, 30 och 40 gäster ger 0, 4, 1, 14 respektive 24 extragäster', () => {
   const cases = [
-    [20, 0, 0],
-    [26, 0, 0],
-    [27, 1, 200],
-    [30, 4, 800],
-    [40, 14, 2800]
+    [16, 0, 0],
+    [17, 1, 200],
+    [20, 4, 800],
+    [30, 14, 2800],
+    [40, 24, 4800]
   ];
   for (const [guests, expectedCount, expectedAmount] of cases) {
     const computed = computeQuote(normalizeQuoteInput(body({ guests }), { now: NOW }));
@@ -76,16 +76,16 @@ test('20, 26, 27, 30 och 40 gäster ger 0, 0, 1, 4 respektive 14 extragäster', 
 test('ålder påverkar inte avgiften och gamla separata åldersfält används inte för nya offerter', async () => {
   const repo = createDemoRepository({ now: NOW });
   const created = await createQuote(repo, PRINCIPAL, body({
-    guests: 26,
+    guests: 16,
     extraGuests: 5,
     extraGuestsUnder16: 3
   }), { now: NOW, idempotencyKey: 'quote-17h-no-age' });
   const stored = (await repo.getQuote(created.quote.quoteNumber)).quote;
-  assert.equal(stored.guests, 26);
+  assert.equal(stored.guests, 16);
   assert.equal(stored.extraGuests, 0);
   assert.equal(stored.extraGuestsUnder16, 0);
   const detail = await getQuoteDetail(repo, created.quote.quoteNumber, { now: NOW, requireAirbnbCheck: false });
-  assert.equal(detail.computed.totalGuests, 26);
+  assert.equal(detail.computed.totalGuests, 16);
   assert.equal(detail.computed.extraGuests, 0);
   assert.equal(detail.computed.rows.some((row) => row.id === 'extraGuests'), false);
 });
@@ -94,7 +94,7 @@ test('manuellt pris, rabatt och gratis extragäster påverkar inte standardprise
   const manual = computeQuote(normalizeQuoteInput(body({
     guests: 30, extraGuestUnitPrice: 350, extraGuestDiscountPercent: 50
   }), { now: NOW }));
-  assert.equal(manual.rows.find((row) => row.id === 'extraGuests').amount, 700);
+  assert.equal(manual.rows.find((row) => row.id === 'extraGuests').amount, 2450);
 
   const free = computeQuote(normalizeQuoteInput(body({
     guests: 27, extraGuestUnitPrice: 0
@@ -111,25 +111,26 @@ test('extragäster följer boendets moms och 200 kr inklusive moms ändrar inte 
     guests: 30,
     standardVat: { lodging: { rate: 25, included: true } }
   }), { now: NOW }));
-  assert.equal(base.rows.find((row) => row.id === 'extraGuests').amount, 800);
-  assert.equal(changed.rows.find((row) => row.id === 'extraGuests').amount, 800);
+  assert.equal(base.rows.find((row) => row.id === 'extraGuests').amount, 2800);
+  assert.equal(changed.rows.find((row) => row.id === 'extraGuests').amount, 2800);
   assert.equal(changed.totals.totalGross, base.totals.totalGross);
   assert.notEqual(changed.totals.totalVat, base.totals.totalVat);
   assert.ok(changed.vatWarnings.some((warning) => warning.lineId === 'lodging'));
 });
 
 test('grundboendet dubbeldebiteras inte och kapacitetsgränsen 24 ligger kvar som separat varning', () => {
-  const at26 = computeQuote(normalizeQuoteInput(body({ guests: 26 }), { now: NOW }));
+  const at16 = computeQuote(normalizeQuoteInput(body({ guests: 16 }), { now: NOW }));
   const at30 = computeQuote(normalizeQuoteInput(body({ guests: 30 }), { now: NOW }));
-  assert.equal(at26.rows.find((row) => row.id === 'lodging').amount, at30.rows.find((row) => row.id === 'lodging').amount);
+  assert.equal(at16.rows.find((row) => row.id === 'lodging').amount, at30.rows.find((row) => row.id === 'lodging').amount);
   assert.equal(MAX_MAIN_HOUSE_GUESTS, 24);
-  assert.ok(at26.capacityWarnings.length > 0);
-  assert.ok(at26.capacityWarnings.some((warning) => warning.includes('24')));
-  assert.ok(at26.capacityWarnings.some((warning) => warning.includes('26')));
+  assert.equal(at16.capacityWarnings.length, 0);
+  assert.ok(at30.capacityWarnings.length > 0);
+  assert.ok(at30.capacityWarnings.some((warning) => warning.includes('24')));
+  assert.ok(at30.capacityWarnings.some((warning) => warning.includes('16')));
   assert.equal(computeQuote(normalizeQuoteInput(body({ guests: 20 }), { now: NOW })).capacityWarnings.length, 0);
 });
 
-test('PDF och mejl visar 26 inkluderade, extragäster och beräkning utan ålderstext', async () => {
+test('PDF och mejl visar 16 inkluderade, extragäster och beräkning utan ålderstext', async () => {
   const repo = createDemoRepository({ now: NOW });
   const created = await createQuote(repo, PRINCIPAL, body({
     guests: 30,
@@ -141,9 +142,9 @@ test('PDF och mejl visar 26 inkluderade, extragäster och beräkning utan ålder
   const info = await parser.getText();
   await parser.destroy();
   const text = info.pages.map((page) => page.text).join('\n');
-  assert.match(text, /Extragäster \(4 st\)/i);
-  assert.match(text, /720 kr/);
-  assert.match(text, /Gäster som ingår i grundpriset\s+26/i);
+  assert.match(text, /Extragäster \(14 st\)/i);
+  assert.match(text, /2\s?520 kr/);
+  assert.match(text, /Gäster som ingår i grundpriset\s+16/i);
   assert.match(text, /Antal gäster\s+30/i);
   assert.doesNotMatch(text, /över 16 år|16 år eller yngre/i);
 
@@ -157,8 +158,8 @@ test('PDF och mejl visar 26 inkluderade, extragäster och beräkning utan ålder
     recipient: 'test@example.se',
     attachmentFilename: `Skadevi-Offert-${number}.pdf`
   });
-  assert.match(mail.body, /Gäster som ingår i grundpriset: 26/);
-  assert.match(mail.body, /Extragäster: 4/);
+  assert.match(mail.body, /Gäster som ingår i grundpriset: 16/);
+  assert.match(mail.body, /Extragäster: 14/);
   assert.doesNotMatch(mail.body, /över 16 år|16 år eller yngre/i);
 });
 
@@ -185,6 +186,21 @@ test('befintliga utkast med gammal åldersmodell bevaras och flaggas för gransk
   assert.equal(line.quantity, 2);
   assert.equal(line.unitPrice, 350);
   assert.equal(line.amount, 700);
+});
+
+test('utkast skapade med den tidigare 26-gästersregeln räknas inte om tyst', () => {
+  const previous = {
+    ...body({ guests: 30, extraGuestRuleVersion: 2 }),
+    status: 'DRAFT'
+  };
+  const normalized = normalizeQuoteInput(previous, { now: NOW });
+  assert.equal(normalized.extraGuestRuleVersion, 2);
+  const computed = computeQuote({ ...normalized, status: 'DRAFT' });
+  assert.equal(computed.legacyExtraGuestRule, true);
+  assert.equal(computed.needsExtraGuestReview, true);
+  assert.equal(computed.includedGuests, 26);
+  assert.equal(computed.extraGuests, 4);
+  assert.equal(computed.rows.find((row) => row.id === 'extraGuests').amount, 800);
 });
 
 test('befintliga skickade versioner och deras PDF påverkas inte av ny regel', async () => {

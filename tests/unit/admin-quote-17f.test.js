@@ -23,7 +23,7 @@ function baseBody(overrides = {}) {
     arrival: '2027-06-11',
     departure: '2027-06-13',
     property: 'MAIN_HOUSE',
-    extraGuestRuleVersion: 2,
+    extraGuestRuleVersion: 3,
     guests: 4,
     overnightGuests: 4,
     useStandardPricing: true,
@@ -102,9 +102,9 @@ test('extragäster prissätts enligt samma modell, får boendets moms och debite
   const extraRows = computed.rows.filter((row) => row.id === 'extraGuests');
   assert.equal(lodgingRows.length, 1);
   assert.equal(extraRows.length, 1);
-  assert.equal(extraRows[0].quantity, 4);
+  assert.equal(extraRows[0].quantity, 14);
   assert.equal(extraRows[0].unitPrice, 500);
-  assert.equal(extraRows[0].amount, 1800);
+  assert.equal(extraRows[0].amount, 6300);
   assert.equal(extraRows[0].vatRate, 12);
   assert.equal(computed.totalGuests, 30);
   assert.equal(computed.totals.totalGross, computed.rows.reduce((sum, row) => sum + row.grossAmount, 0));
@@ -256,7 +256,7 @@ test('PDF visar extragäster med antal, pris, totalt antal gäster och prelimin�
     departure: ''
   }), 'extraguests');
   const allText = result.pages.map((page) => page.text).join('\n');
-  assert.match(allText, /Extragäster \(4 st\)/);
+  assert.match(allText, /Extragäster \(14 st\)/);
   assert.match(allText, /Gäster som ingår i grundpriset/i);
   assert.match(allText, /Antal gäster\s+30/i);
   assert.match(allText, /Preliminär beräkning/);

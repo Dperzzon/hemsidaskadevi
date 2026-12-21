@@ -12,6 +12,7 @@ const {
   MAX_MAIN_HOUSE_GUESTS,
   INCLUDED_GUESTS,
   DEFAULT_EXTRA_GUEST_PRICE,
+  EXTRA_GUEST_RULE_VERSION,
   statusLabel,
   categoryLabel,
   formatQuoteDate
@@ -241,7 +242,7 @@ function renderQuoteForm(options) {
       data-lines="${linesJson}"
       data-included-guests="${INCLUDED_GUESTS}"
       data-standard-vat="${standardVatJson}">
-      <input type="hidden" name="extraGuestRuleVersion" value="${q.extraGuestRuleVersion === 2 || isNew ? '2' : ''}">
+      <input type="hidden" name="extraGuestRuleVersion" value="${q.extraGuestRuleVersion === EXTRA_GUEST_RULE_VERSION || isNew ? String(EXTRA_GUEST_RULE_VERSION) : ''}">
       <section class="form-section">
         <div class="panel-heading"><div><p class="eyebrow">Kund</p><h2>Kontaktuppgifter</h2></div></div>
         <div class="form-grid">
@@ -274,7 +275,7 @@ function renderQuoteForm(options) {
 
       <section class="form-section">
         <div class="panel-heading"><div><p class="eyebrow">Boende</p><h2>Stora huset / Herrgården</h2></div></div>
-        ${isLegacyExtraGuests ? `<div class="notice-banner"><strong>Gammal extragästmodell.</strong> Detta utkast är skapat med den tidigare åldersbaserade modellen. Sparade extragäster och priser är bevarade men behöver granskas manuellt innan offerten skickas. Ingen automatisk migrering görs.</div>` : ''}
+        ${isLegacyExtraGuests ? `<div class="notice-banner"><strong>Gammal extragästmodell.</strong> Detta utkast är skapat med en tidigare extragästregel. Sparade extragäster och priser är bevarade men behöver granskas manuellt innan offerten skickas. Ingen automatisk migrering görs.</div>` : ''}
         <div class="form-grid">
           <label class="field"><span>Boendeobjekt</span>
             <select name="property">
@@ -447,7 +448,7 @@ function renderQuoteDetail(options) {
       ` <a class="btn btn-secondary" href="${pdfTarget}">Ladda ned PDF</a>` +
       (isOwner ? ` <a class="btn btn-primary" href="/admin/quotes/${encodeURIComponent(q.quoteNumber)}/edit">Redigera</a>` : ''))}
     ${availabilityBanner(availability)}
-    ${computed.legacyExtraGuestRule ? '<div class="notice-banner"><strong>Gammal extragästmodell.</strong> Detta utkast är skapat med den tidigare åldersbaserade modellen och behöver granskas manuellt. Sparade avtalade priser har inte räknats om automatiskt.</div>' : ''}
+    ${computed.legacyExtraGuestRule ? '<div class="notice-banner"><strong>Gammal extragästmodell.</strong> Detta utkast är skapat med en tidigare extragästregel och behöver granskas manuellt. Sparade avtalade priser har inte räknats om automatiskt.</div>' : ''}
     <div class="panel panel-actions">
       <div class="panel-heading">
         <div><p class="eyebrow">Status</p><h2>${escapeHtml(statusLabel(effectiveStatus))}</h2></div>

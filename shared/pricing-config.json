@@ -22,9 +22,9 @@
     "senUtcheckning": 500
   },
   "extraGuests": {
-    "includedGuests": 26,
+    "includedGuests": 16,
     "pricePerGuest": 200,
-    "note": "26 personer ingår i grundpriset för Stora huset / Herrgården. Varje person utöver 26 kostar 200 kr inklusive moms. Ingen åldersgräns."
+    "note": "16 personer ingår i grundpriset för Stora huset / Herrgården. Varje person utöver 16 kostar 200 kr inklusive moms. Ingen åldersgräns."
   },
   "peakExemptFromDiscounts": false,
   "peakPeriods": [

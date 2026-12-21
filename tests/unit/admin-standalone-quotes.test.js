@@ -838,7 +838,7 @@ test('offertformuläret visar momsval för boende och fält för extragäster', 
     });
     assert.equal(preview.status, 200);
     assert.equal(preview.json.totalGuests, 30);
-    assert.ok(preview.json.rows.some((row) => row.id === 'extraGuests' && row.quantity === 4 && row.amount === 2000));
+    assert.ok(preview.json.rows.some((row) => row.id === 'extraGuests' && row.quantity === 14 && row.amount === 7000));
 
     const deviating = await request(port, '/api/admin/quotes/price-preview', {
       method: 'POST',

@@ -25,29 +25,34 @@ const configuredExtraGuestPrice = Number(CONFIG.extraGuests?.pricePerGuest);
 const DEFAULT_EXTRA_GUEST_PRICE = Number.isFinite(configuredExtraGuestPrice)
   ? Math.max(0, configuredExtraGuestPrice)
   : 0;
-const EXTRA_GUEST_RULE_VERSION = 2;
-
-function isLegacyExtraGuestQuote(quoteData) {
-  return Number(quoteData?.extraGuestRuleVersion) !== EXTRA_GUEST_RULE_VERSION;
-}
+const EXTRA_GUEST_RULE_VERSION = 3;
+// Behålls endast för att kunna visa och bevara redan skapade utkast från
+// den tidigare 26-gästersregeln utan att räkna om dem tyst.
+const LEGACY_INCLUDED_GUESTS_26 = 26;
 
 function resolveExtraGuestState(quoteData) {
-  const legacy = isLegacyExtraGuestQuote(quoteData);
+  const version = Number(quoteData?.extraGuestRuleVersion) || 0;
+  const legacy = version !== EXTRA_GUEST_RULE_VERSION;
+  const previous26Rule = version === 2;
   const guests = Math.max(0, Math.trunc(Number(quoteData?.guests) || 0));
-  const legacyExtraGuests = legacy ? Math.max(0, Math.trunc(Number(quoteData?.extraGuests) || 0)) : 0;
-  const legacyExtraGuestsUnder16 = legacy ? Math.max(0, Math.trunc(Number(quoteData?.extraGuestsUnder16) || 0)) : 0;
-  const totalGuests = legacy
+  const legacyExtraGuests = legacy && !previous26Rule ? Math.max(0, Math.trunc(Number(quoteData?.extraGuests) || 0)) : 0;
+  const legacyExtraGuestsUnder16 = legacy && !previous26Rule ? Math.max(0, Math.trunc(Number(quoteData?.extraGuestsUnder16) || 0)) : 0;
+  const totalGuests = legacy && !previous26Rule
     ? guests + legacyExtraGuests + legacyExtraGuestsUnder16
     : guests;
-  const extraGuests = legacy
-    ? legacyExtraGuests
-    : Math.max(0, totalGuests - INCLUDED_GUESTS);
+  const includedGuests = version === EXTRA_GUEST_RULE_VERSION
+    ? INCLUDED_GUESTS
+    : previous26Rule ? LEGACY_INCLUDED_GUESTS_26 : guests;
+  const extraGuests = version === EXTRA_GUEST_RULE_VERSION
+    ? Math.max(0, totalGuests - INCLUDED_GUESTS)
+    : previous26Rule ? Math.max(0, totalGuests - LEGACY_INCLUDED_GUESTS_26) : legacyExtraGuests;
   return {
     legacy,
+    previous26Rule,
     guests,
-    includedGuests: legacy ? guests : INCLUDED_GUESTS,
+    includedGuests,
     extraGuests,
-    extraGuestsUnder16: legacy ? legacyExtraGuestsUnder16 : 0,
+    extraGuestsUnder16: legacy && !previous26Rule ? legacyExtraGuestsUnder16 : 0,
     totalGuests
   };
 }
@@ -284,11 +289,15 @@ function normalizeQuoteInput(input = {}, options = {}) {
   }
   const nights = nightsBetween(arrival, departure);
   const property = source.property === 'OTHER' ? 'OTHER' : 'MAIN_HOUSE';
-  const legacyExtraGuestModel = isLegacyExtraGuestQuote(source);
+  const sourceRuleVersion = Number(source.extraGuestRuleVersion);
+  const ruleVersion = sourceRuleVersion === EXTRA_GUEST_RULE_VERSION
+    ? EXTRA_GUEST_RULE_VERSION
+    : sourceRuleVersion === 2 ? 2 : undefined;
+  const legacyAgeModel = ruleVersion === undefined;
   const guests = intOrZero(source.guests);
-  const extraGuests = legacyExtraGuestModel ? Math.max(0, intOrZero(source.extraGuests)) : 0;
-  const extraGuestsUnder16 = legacyExtraGuestModel ? Math.max(0, intOrZero(source.extraGuestsUnder16)) : 0;
-  const totalGuests = legacyExtraGuestModel ? guests + extraGuests + extraGuestsUnder16 : guests;
+  const extraGuests = legacyAgeModel ? Math.max(0, intOrZero(source.extraGuests)) : 0;
+  const extraGuestsUnder16 = legacyAgeModel ? Math.max(0, intOrZero(source.extraGuestsUnder16)) : 0;
+  const totalGuests = legacyAgeModel ? guests + extraGuests + extraGuestsUnder16 : guests;
   const overnightGuests = Math.min(totalGuests, intOrZero(source.overnightGuests));
   const extraGuestUnitPrice = source.extraGuestUnitPrice !== undefined && source.extraGuestUnitPrice !== null && source.extraGuestUnitPrice !== ''
     ? nonNegative(source.extraGuestUnitPrice, 0)
@@ -335,7 +344,7 @@ function normalizeQuoteInput(input = {}, options = {}) {
     extraGuestsUnder16,
     extraGuestUnitPrice,
     extraGuestDiscountPercent,
-    extraGuestRuleVersion: legacyExtraGuestModel ? undefined : EXTRA_GUEST_RULE_VERSION,
+    extraGuestRuleVersion: ruleVersion,
     overnightGuests,
     eventStart,
     eventEnd,

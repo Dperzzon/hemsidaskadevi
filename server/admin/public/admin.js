@@ -788,7 +788,7 @@
       arrival: formValue(form, 'arrival'),
       departure: formValue(form, 'departure'),
       property: formValue(form, 'property') || 'MAIN_HOUSE',
-      extraGuestRuleVersion: formValue(form, 'extraGuestRuleVersion') === '2' ? 2 : 0,
+      extraGuestRuleVersion: formValue(form, 'extraGuestRuleVersion') === '3' ? 3 : 0,
       guests: Number(formValue(form, 'guests') || 0),
       extraGuestUnitPrice: Number(formValue(form, 'extraGuestUnitPrice') || 0),
       extraGuestDiscountPercent: Number(formValue(form, 'extraGuestDiscountPercent') || 0),

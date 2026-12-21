@@ -277,7 +277,7 @@ async function createQuote(repository, principal, body, options = {}) {
     const duplicate = existing.find((quote) => quote.createKey === options.idempotencyKey);
     if (duplicate) return { quote: duplicate, duplicate: true };
   }
-  const normalized = normalizeQuoteInput({ ...body, extraGuestRuleVersion: 2 }, { now });
+  const normalized = normalizeQuoteInput({ ...body, extraGuestRuleVersion: 3 }, { now });
   const year = Number(normalized.quoteDate.slice(0, 4)) || now.getUTCFullYear();
   const quoteNumber = await repository.nextQuoteNumber(year);
   const { year: parsedYear, sequence } = parseQuoteSequence(quoteNumber);
@@ -304,7 +304,7 @@ async function createQuote(repository, principal, body, options = {}) {
     linkedBookingReference: '',
     linkedBookingAt: '',
     templateVersion: QUOTE_TEMPLATE_VERSION,
-    extraGuestRuleVersion: 2,
+    extraGuestRuleVersion: 3,
     createKey: cleanText(options.idempotencyKey, 120)
   };
   assertStoredSize(quoteData);
