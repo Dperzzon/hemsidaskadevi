@@ -6,7 +6,7 @@ const { PDFParse } = require('pdf-parse');
 const { createDemoRepository } = require('../../server/admin/repository/demo');
 const { createDemoAttachmentStore } = require('../../server/admin/quotes/attachments');
 const { createQuote, updateQuote, sendQuote, buildQuotePdf, getQuoteDetail } = require('../../server/admin/quotes/service');
-const { computeQuote, normalizeQuoteInput, MAX_MAIN_HOUSE_GUESTS } = require('../../server/admin/quotes/model');
+const { computeQuote, normalizeQuoteInput } = require('../../server/admin/quotes/model');
 const { buildStandaloneQuoteModel } = require('../../server/admin/documents/model');
 const { renderPdf } = require('../../server/admin/documents/pdf');
 
@@ -23,6 +23,7 @@ function baseBody(overrides = {}) {
     arrival: '2027-06-11',
     departure: '2027-06-13',
     property: 'MAIN_HOUSE',
+    extraGuestRuleVersion: 2,
     guests: 4,
     overnightGuests: 4,
     useStandardPricing: true,
@@ -92,8 +93,7 @@ test('moms exklusive moms räknas per rad och momsredovisning håller ihop per s
 
 test('extragäster prissätts enligt samma modell, får boendets moms och debiteras bara en gång', () => {
   const body = normalizeQuoteInput(baseBody({
-    guests: 10,
-    extraGuests: 2,
+    guests: 30,
     extraGuestUnitPrice: 500,
     extraGuestDiscountPercent: 10
   }), { now: NOW });
@@ -102,20 +102,20 @@ test('extragäster prissätts enligt samma modell, får boendets moms och debite
   const extraRows = computed.rows.filter((row) => row.id === 'extraGuests');
   assert.equal(lodgingRows.length, 1);
   assert.equal(extraRows.length, 1);
-  assert.equal(extraRows[0].quantity, 2);
+  assert.equal(extraRows[0].quantity, 4);
   assert.equal(extraRows[0].unitPrice, 500);
-  assert.equal(extraRows[0].amount, 900);
+  assert.equal(extraRows[0].amount, 1800);
   assert.equal(extraRows[0].vatRate, 12);
-  assert.equal(computed.totalGuests, 12);
+  assert.equal(computed.totalGuests, 30);
   assert.equal(computed.totals.totalGross, computed.rows.reduce((sum, row) => sum + row.grossAmount, 0));
-  assert.equal(computed.capacityWarnings.length, 0);
+  assert.ok(computed.capacityWarnings.length > 0);
 });
 
 test('extragäster utan datum ger preliminär beräkning, kapacitetsvarning över gränsen och kan inte dubbeldebitera boendet', () => {
   const noDates = normalizeQuoteInput(baseBody({
     arrival: '',
     departure: '',
-    extraGuests: 2,
+    guests: 28,
     extraGuestUnitPrice: 500
   }), { now: NOW });
   const computed = computeQuote(noDates);
@@ -124,8 +124,7 @@ test('extragäster utan datum ger preliminär beräkning, kapacitetsvarning öve
   assert.equal(computed.rows.filter((row) => row.id === 'lodging').length, 0);
 
   const capacity = computeQuote(normalizeQuoteInput(baseBody({
-    guests: MAX_MAIN_HOUSE_GUESTS,
-    extraGuests: 1,
+    guests: 30,
     extraGuestUnitPrice: 500
   }), { now: NOW }));
   assert.ok(capacity.capacityWarnings.some((warning) => warning.includes('Kapacitetsvarning')));
@@ -135,7 +134,7 @@ test('extragäster utan datum ger preliminär beräkning, kapacitetsvarning öve
 test('extragäster på annat boendeobjekt debiteras inte automatiskt och varnar', () => {
   const computed = computeQuote(normalizeQuoteInput(baseBody({
     property: 'OTHER',
-    extraGuests: 2,
+    guests: 30,
     extraGuestUnitPrice: 500
   }), { now: NOW }));
   assert.equal(computed.rows.filter((row) => row.id === 'extraGuests').length, 0);
@@ -148,7 +147,7 @@ test('moms saknas på boendet blockerar skick och extra gästpris 0 varnar', () 
   }), { now: NOW }));
   assert.ok(missing.vatMissing.includes('lodging'));
   const freeExtra = computeQuote(normalizeQuoteInput(baseBody({
-    extraGuests: 1,
+    guests: 27,
     extraGuestUnitPrice: 0
   }), { now: NOW }));
   assert.equal(freeExtra.extraGuestPriceWarning, '');
@@ -166,7 +165,7 @@ test('skickad offertversion ändras inte när arbetsversionen redigeras', async 
   const before = await buildQuotePdf(repo, number, 1, { now: NOW, requireAirbnbCheck: false });
   const raw = await repo.getQuote(number);
   await updateQuote(repo, PRINCIPAL, number, baseBody({
-    extraGuests: 1,
+    guests: 27,
     extraGuestUnitPrice: 500,
     intro: 'Ändrad efter utskick'
   }), { now: NOW, expectedEtag: raw.etag });
@@ -250,17 +249,16 @@ test('äldre sparat offersnapshot utan nya fält kan fortfarande renderas', asyn
 
 test('PDF visar extragäster med antal, pris, totalt antal gäster och preliminär markering', async () => {
   const result = await makePdf(null, baseBody({
-    guests: 10,
-    extraGuests: 2,
+    guests: 30,
     extraGuestUnitPrice: 500,
     extraGuestDiscountPercent: 10,
     arrival: '',
     departure: ''
   }), 'extraguests');
   const allText = result.pages.map((page) => page.text).join('\n');
-  assert.match(allText, /Extragäster över 16 år \(2 st\)/);
-  assert.match(allText, /Varav extragäster/i);
-  assert.match(allText, /Antal gäster\s+12/i);
+  assert.match(allText, /Extragäster \(4 st\)/);
+  assert.match(allText, /Gäster som ingår i grundpriset/i);
+  assert.match(allText, /Antal gäster\s+30/i);
   assert.match(allText, /Preliminär beräkning/);
   assert.ok(result.pages.length <= 2);
 });

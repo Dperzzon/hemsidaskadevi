@@ -544,12 +544,14 @@ function drawStandaloneQuoteBody(ctx) {
       ['Antal gäster', String(stay.guests || 0)]
     );
   }
+  if (stay.property !== 'OTHER' && !stay.legacyExtraGuestRule) {
+    arrangementFacts.push(['Gäster som ingår i grundpriset', String(stay.guestsIncluded ?? 0)]);
+  }
   if (stay.extraGuests) {
-    arrangementFacts.push([`Varav extragäster över ${stay.extraGuestAgeLimit || 16} år`, String(stay.extraGuests)]);
-    arrangementFacts.push(['Gäster i grundpriset', String(stay.guestsIncluded || 0)]);
+    arrangementFacts.push(['Extragäster', String(stay.extraGuests)]);
   }
   if (stay.extraGuestsUnder16) {
-    arrangementFacts.push([`Barn/ungdomar ${stay.extraGuestAgeLimit || 16} år eller yngre`, String(stay.extraGuestsUnder16)]);
+    arrangementFacts.push(['Legacy-extragäster (ej avgiftsbelagda)', String(stay.extraGuestsUnder16)]);
   }
   if (stay.overnightGuests) arrangementFacts.push(['Övernattande gäster', String(stay.overnightGuests)]);
   if (event.eventDates) arrangementFacts.push(['Arrangemangsdatum', event.eventDates]);

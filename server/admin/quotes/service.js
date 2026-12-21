@@ -75,6 +75,11 @@ function compactComputed(computed) {
     extraGuestPriceWarning: computed.extraGuestPriceWarning ?? '',
     preliminary: computed.preliminary === true,
     totalGuests: computed.totalGuests ?? 0,
+    includedGuests: computed.includedGuests ?? 0,
+    extraGuests: computed.extraGuests ?? 0,
+    extraGuestsUnder16: computed.extraGuestsUnder16 ?? 0,
+    legacyExtraGuestRule: computed.legacyExtraGuestRule === true,
+    needsExtraGuestReview: computed.needsExtraGuestReview === true,
     property: computed.property ?? 'MAIN_HOUSE',
     hasCustomPricing: computed.hasCustomPricing,
     convertible: computed.convertible,
@@ -272,7 +277,7 @@ async function createQuote(repository, principal, body, options = {}) {
     const duplicate = existing.find((quote) => quote.createKey === options.idempotencyKey);
     if (duplicate) return { quote: duplicate, duplicate: true };
   }
-  const normalized = normalizeQuoteInput(body, { now });
+  const normalized = normalizeQuoteInput({ ...body, extraGuestRuleVersion: 2 }, { now });
   const year = Number(normalized.quoteDate.slice(0, 4)) || now.getUTCFullYear();
   const quoteNumber = await repository.nextQuoteNumber(year);
   const { year: parsedYear, sequence } = parseQuoteSequence(quoteNumber);
@@ -299,6 +304,7 @@ async function createQuote(repository, principal, body, options = {}) {
     linkedBookingReference: '',
     linkedBookingAt: '',
     templateVersion: QUOTE_TEMPLATE_VERSION,
+    extraGuestRuleVersion: 2,
     createKey: cleanText(options.idempotencyKey, 120)
   };
   assertStoredSize(quoteData);

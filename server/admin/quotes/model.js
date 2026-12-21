@@ -14,16 +14,43 @@ const QUOTE_VALID_DAYS = 30;
 // Samma kapacitetsgräns som det publika bokningsflödet (1–24 gäster i herrgården).
 const MAX_MAIN_HOUSE_GUESTS = 24;
 
-// Standardpris per avgiftsbelagd extragäst över 16 år. Hämtas från den
-// centrala prislistan och är inklusive moms. Värdet är ett förval i
-// formuläret och får ändras per offert av Owner.
+// Grundpris för Stora huset / Herrgården inkluderar 26 personer. Varje person
+// utöver 26 kostar 200 kr inklusive moms. Värdena hämtas från den centrala
+// prislistan och får ändras per offert av Owner.
+const configuredIncludedGuests = Number(CONFIG.extraGuests?.includedGuests);
+const INCLUDED_GUESTS = Number.isFinite(configuredIncludedGuests)
+  ? Math.max(0, Math.trunc(configuredIncludedGuests))
+  : 26;
 const configuredExtraGuestPrice = Number(CONFIG.extraGuests?.pricePerGuest);
 const DEFAULT_EXTRA_GUEST_PRICE = Number.isFinite(configuredExtraGuestPrice)
   ? Math.max(0, configuredExtraGuestPrice)
   : 0;
-const EXTRA_GUEST_AGE_LIMIT = Number.isFinite(Number(CONFIG.extraGuests?.ageLimitYears))
-  ? Number(CONFIG.extraGuests.ageLimitYears)
-  : 16;
+const EXTRA_GUEST_RULE_VERSION = 2;
+
+function isLegacyExtraGuestQuote(quoteData) {
+  return Number(quoteData?.extraGuestRuleVersion) !== EXTRA_GUEST_RULE_VERSION;
+}
+
+function resolveExtraGuestState(quoteData) {
+  const legacy = isLegacyExtraGuestQuote(quoteData);
+  const guests = Math.max(0, Math.trunc(Number(quoteData?.guests) || 0));
+  const legacyExtraGuests = legacy ? Math.max(0, Math.trunc(Number(quoteData?.extraGuests) || 0)) : 0;
+  const legacyExtraGuestsUnder16 = legacy ? Math.max(0, Math.trunc(Number(quoteData?.extraGuestsUnder16) || 0)) : 0;
+  const totalGuests = legacy
+    ? guests + legacyExtraGuests + legacyExtraGuestsUnder16
+    : guests;
+  const extraGuests = legacy
+    ? legacyExtraGuests
+    : Math.max(0, totalGuests - INCLUDED_GUESTS);
+  return {
+    legacy,
+    guests,
+    includedGuests: legacy ? guests : INCLUDED_GUESTS,
+    extraGuests,
+    extraGuestsUnder16: legacy ? legacyExtraGuestsUnder16 : 0,
+    totalGuests
+  };
+}
 
 // Normal momssats per ordinarie rad enligt svensk mervärdesskatt:
 // logi 12 % (Skatteverket, hotell- och logiverksamhet) och övriga
@@ -257,10 +284,11 @@ function normalizeQuoteInput(input = {}, options = {}) {
   }
   const nights = nightsBetween(arrival, departure);
   const property = source.property === 'OTHER' ? 'OTHER' : 'MAIN_HOUSE';
+  const legacyExtraGuestModel = isLegacyExtraGuestQuote(source);
   const guests = intOrZero(source.guests);
-  const extraGuests = Math.max(0, intOrZero(source.extraGuests));
-  const extraGuestsUnder16 = Math.max(0, intOrZero(source.extraGuestsUnder16));
-  const totalGuests = guests + extraGuests + extraGuestsUnder16;
+  const extraGuests = legacyExtraGuestModel ? Math.max(0, intOrZero(source.extraGuests)) : 0;
+  const extraGuestsUnder16 = legacyExtraGuestModel ? Math.max(0, intOrZero(source.extraGuestsUnder16)) : 0;
+  const totalGuests = legacyExtraGuestModel ? guests + extraGuests + extraGuestsUnder16 : guests;
   const overnightGuests = Math.min(totalGuests, intOrZero(source.overnightGuests));
   const extraGuestUnitPrice = source.extraGuestUnitPrice !== undefined && source.extraGuestUnitPrice !== null && source.extraGuestUnitPrice !== ''
     ? nonNegative(source.extraGuestUnitPrice, 0)
@@ -307,6 +335,7 @@ function normalizeQuoteInput(input = {}, options = {}) {
     extraGuestsUnder16,
     extraGuestUnitPrice,
     extraGuestDiscountPercent,
+    extraGuestRuleVersion: legacyExtraGuestModel ? undefined : EXTRA_GUEST_RULE_VERSION,
     overnightGuests,
     eventStart,
     eventEnd,
@@ -347,6 +376,7 @@ function mergeQuoteInput(existing, input) {
 }
 
 function buildStandardLines(quoteData) {
+  const extraState = resolveExtraGuestState(quoteData);
   const vatFor = (id) => {
     const entry = quoteData.standardVat?.[id];
     return {
@@ -358,14 +388,11 @@ function buildStandardLines(quoteData) {
   let pricing = null;
 
   if (quoteData.useStandardPricing && quoteData.arrival && quoteData.departure) {
-    const totalGuests = Math.max(0, Number(quoteData.guests) || 0) +
-      Math.max(0, Number(quoteData.extraGuests) || 0) +
-      Math.max(0, Number(quoteData.extraGuestsUnder16) || 0);
     const result = quote({
       arrival: quoteData.arrival,
       departure: quoteData.departure,
       addons: quoteData.addons,
-      guests: totalGuests
+      guests: extraState.totalGuests
     });
     if (!result.incomplete) pricing = result;
   }
@@ -412,7 +439,7 @@ function buildStandardLines(quoteData) {
   // Extragäster prissätts enligt samma logi-momssats som boendet. Raden
   // läggs till även utan fastställda datum så att formuläret kan visa en
   // preliminär beräkning.
-  const extraGuestCount = Math.max(0, Number(quoteData.extraGuests) || 0);
+  const extraGuestCount = extraState.extraGuests;
   if (
     quoteData.useStandardPricing &&
     quoteData.property !== 'OTHER' &&
@@ -424,12 +451,11 @@ function buildStandardLines(quoteData) {
     const base = round2(extraGuestCount * unitPrice);
     const discountAmount = round2(base * (discountPercent / 100));
     const amount = round2(Math.max(0, base - discountAmount));
-    const guestsIncluded = Math.max(0, Number(quoteData.guests) || 0);
     lines.push({
       id: 'extraGuests',
       kind: 'extraGuest',
-      label: `Extragäster över ${EXTRA_GUEST_AGE_LIMIT} år (${extraGuestCount} st)`,
-      description: `Utöver ${guestsIncluded} gäster som ingår i grundpriset`,
+      label: `Extragäster (${extraGuestCount} st)`,
+      description: `Utöver ${extraState.includedGuests} gäster som ingår i grundpriset`,
       quantity: extraGuestCount,
       unitPrice,
       discountPercent,
@@ -466,14 +492,13 @@ function buildStandardLines(quoteData) {
 }
 
 function computeQuote(quoteData) {
+  const extraState = resolveExtraGuestState(quoteData);
   const { standard, lines: standardLines } = buildStandardLines(quoteData);
   const manualLines = normalizeManualLines(quoteData.manualLines ?? []);
   const lines = [...standardLines, ...manualLines];
   const visible = lines.filter((line) => !line.internalOnly && line.showOnQuote !== false);
   const internal = lines.filter((line) => line.internalOnly === true);
-  const totalGuests = Math.max(0, Number(quoteData.guests) || 0) +
-    Math.max(0, Number(quoteData.extraGuests) || 0) +
-    Math.max(0, Number(quoteData.extraGuestsUnder16) || 0);
+  const totalGuests = extraState.totalGuests;
 
   const signedAmount = (line) => (
     line.kind === 'discount' ? -Math.abs(numberOrZero(line.amount)) : numberOrZero(line.amount)
@@ -566,9 +591,9 @@ function computeQuote(quoteData) {
 
   const capacityWarnings = [];
   if (totalGuests > MAX_MAIN_HOUSE_GUESTS) {
-    capacityWarnings.push(`Kapacitetsvarning: ${totalGuests} gäster överstiger den publika bokningsgränsen på ${MAX_MAIN_HOUSE_GUESTS} gäster i herrgården. Kontrollera kapaciteten manuellt.`);
+    capacityWarnings.push(`Kapacitetsvarning: ${totalGuests} gäster överstiger bokningsflödets gräns på ${MAX_MAIN_HOUSE_GUESTS} gäster. ${INCLUDED_GUESTS} personer ingår i offertens grundpris, men det garanterar inte övernattningsplatser eller arrangemangskapacitet. Kontrollera detta manuellt.`);
   }
-  const extraGuestCount = Math.max(0, Number(quoteData.extraGuests) || 0);
+  const extraGuestCount = extraState.extraGuests;
   if (extraGuestCount > 0 && quoteData.property === 'OTHER') {
     capacityWarnings.push('Extragäster räknas endast automatiskt för Stora huset / Herrgården. Lägg till eventuella extra gäster som manuella rader.');
   }
@@ -622,6 +647,11 @@ function computeQuote(quoteData) {
     extraGuestPriceWarning,
     preliminary,
     totalGuests,
+    includedGuests: extraState.includedGuests,
+    extraGuests: extraState.extraGuests,
+    extraGuestsUnder16: extraState.extraGuestsUnder16,
+    legacyExtraGuestRule: extraState.legacy,
+    needsExtraGuestReview: extraState.legacy && (quoteData.status === 'DRAFT' || quoteData.status === 'READY_TO_SEND'),
     property: quoteData.property === 'OTHER' ? 'OTHER' : 'MAIN_HOUSE',
     hasCustomPricing,
     convertible,
@@ -712,12 +742,13 @@ function quoteDocumentData(quoteData, computed) {
     departureText: formatQuoteDate(quoteData.departure, 'Ej fastställt'),
     nights: quoteData.nights,
     property: quoteData.property === 'OTHER' ? 'OTHER' : 'MAIN_HOUSE',
-    guests: quoteData.guests,
-    extraGuests: Math.max(0, Number(quoteData.extraGuests) || 0),
-    extraGuestsUnder16: Math.max(0, Number(quoteData.extraGuestsUnder16) || 0),
-    totalGuests: Math.max(0, Number(quoteData.guests) || 0) +
-      Math.max(0, Number(quoteData.extraGuests) || 0) +
-      Math.max(0, Number(quoteData.extraGuestsUnder16) || 0),
+    guests: computed.includedGuests ?? quoteData.guests,
+    extraGuests: computed.extraGuests ?? 0,
+    extraGuestsUnder16: computed.extraGuestsUnder16 ?? 0,
+    includedGuests: computed.includedGuests ?? INCLUDED_GUESTS,
+    totalGuests: computed.totalGuests ?? Math.max(0, Number(quoteData.guests) || 0),
+    legacyExtraGuestRule: computed.legacyExtraGuestRule === true,
+    needsExtraGuestReview: computed.needsExtraGuestReview === true,
     extraGuestUnitPrice: Math.max(0, Number(quoteData.extraGuestUnitPrice ?? DEFAULT_EXTRA_GUEST_PRICE) || 0),
     extraGuestDiscountPercent: Math.max(0, Number(quoteData.extraGuestDiscountPercent) || 0),
     overnightGuests: quoteData.overnightGuests,
@@ -754,8 +785,9 @@ module.exports = {
   QUOTE_TEMPLATE_VERSION,
   QUOTE_VALID_DAYS,
   MAX_MAIN_HOUSE_GUESTS,
+  INCLUDED_GUESTS,
   DEFAULT_EXTRA_GUEST_PRICE,
-  EXTRA_GUEST_AGE_LIMIT,
+  EXTRA_GUEST_RULE_VERSION,
   NORMAL_VAT_RATES,
   STANDARD_VAT_LINES,
   QuoteError,

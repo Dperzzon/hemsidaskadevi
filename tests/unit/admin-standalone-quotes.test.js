@@ -816,27 +816,29 @@ test('offertformuläret visar momsval för boende och fält för extragäster', 
     const page = await request(port, '/admin/quotes/new');
     assert.equal(page.status, 200);
     assert.match(page.body, /name="standardVat_lodging"/);
-    assert.match(page.body, /name="extraGuests"/);
-    assert.match(page.body, /name="extraGuestsUnder16"/);
+    assert.match(page.body, /name="guests"/);
     assert.match(page.body, /name="extraGuestUnitPrice"/);
     assert.match(page.body, /name="extraGuestDiscountPercent"/);
     assert.match(page.body, /name="property"/);
     assert.match(page.body, /Stora huset \/ Herrgården/);
-    assert.match(page.body, /Extragäster över 16 år – 200 kr\/person/);
-    assert.match(page.body, /value="200"/);
+    assert.match(page.body, /Gäster som ingår i grundpriset/);
+    assert.match(page.body, /Antal extragäster \(automatiskt\)/);
+    assert.match(page.body, /200 kr/);
+    assert.doesNotMatch(page.body, /name="extraGuests"/);
+    assert.doesNotMatch(page.body, /name="extraGuestsUnder16"/);
+    assert.doesNotMatch(page.body, /över 16 år/i);
 
     const preview = await request(port, '/api/admin/quotes/price-preview', {
       method: 'POST',
       headers: { 'X-CSRF-Token': csrf },
       body: standardQuoteBody({
-        guests: 4,
-        extraGuests: 2,
+        guests: 30,
         extraGuestUnitPrice: 500
       })
     });
     assert.equal(preview.status, 200);
-    assert.equal(preview.json.totalGuests, 6);
-    assert.ok(preview.json.rows.some((row) => row.id === 'extraGuests' && row.amount === 1000));
+    assert.equal(preview.json.totalGuests, 30);
+    assert.ok(preview.json.rows.some((row) => row.id === 'extraGuests' && row.quantity === 4 && row.amount === 2000));
 
     const deviating = await request(port, '/api/admin/quotes/price-preview', {
       method: 'POST',

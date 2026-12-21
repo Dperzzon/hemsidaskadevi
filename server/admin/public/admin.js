@@ -788,9 +788,8 @@
       arrival: formValue(form, 'arrival'),
       departure: formValue(form, 'departure'),
       property: formValue(form, 'property') || 'MAIN_HOUSE',
+      extraGuestRuleVersion: formValue(form, 'extraGuestRuleVersion') === '2' ? 2 : 0,
       guests: Number(formValue(form, 'guests') || 0),
-      extraGuests: Number(formValue(form, 'extraGuests') || 0),
-      extraGuestsUnder16: Number(formValue(form, 'extraGuestsUnder16') || 0),
       extraGuestUnitPrice: Number(formValue(form, 'extraGuestUnitPrice') || 0),
       extraGuestDiscountPercent: Number(formValue(form, 'extraGuestDiscountPercent') || 0),
       overnightGuests: Number(formValue(form, 'overnightGuests') || 0),
@@ -1191,16 +1190,25 @@
   });
 
   function updateQuoteGuestSummary(form) {
-    const guests = Number(formValue(form, 'guests') || 0);
-    const extra = Number(formValue(form, 'extraGuests') || 0);
-    const extraUnder16 = Number(formValue(form, 'extraGuestsUnder16') || 0);
-    const total = Math.max(0, guests) + Math.max(0, extra) + Math.max(0, extraUnder16);
-    const target = form.querySelector('[data-quote-total-guests]');
-    if (target) {
-      target.textContent = '';
+    const included = Number(form.dataset.includedGuests || 26);
+    const total = Math.max(0, Number(formValue(form, 'guests') || 0));
+    const extra = Math.max(0, total - included);
+    const price = Math.max(0, Number(formValue(form, 'extraGuestUnitPrice') || 0));
+    const discount = Math.min(100, Math.max(0, Number(formValue(form, 'extraGuestDiscountPercent') || 0)));
+    const cost = Math.max(0, extra * price * (1 - discount / 100));
+    const extraTarget = form.querySelector('[data-quote-extra-guests-display]');
+    if (extraTarget) {
+      extraTarget.textContent = '';
       const strong = document.createElement('strong');
-      strong.textContent = String(total);
-      target.append(strong, ` (varav ${Math.max(0, extra)} avgiftsbelagda extragäster över 16 år)`);
+      strong.textContent = String(extra);
+      extraTarget.append(strong);
+    }
+    const costTarget = form.querySelector('[data-quote-extra-guest-cost]');
+    if (costTarget) {
+      costTarget.textContent = '';
+      const strong = document.createElement('strong');
+      strong.textContent = `${cost.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} kr`;
+      costTarget.append(strong);
     }
   }
 
@@ -1296,7 +1304,7 @@
     };
     form.addEventListener('input', (event) => {
       const target = event.target;
-      if (target.matches('[data-quote-guests], [data-quote-extra-guests], [data-quote-extra-guests-under16], [data-quote-extra-guest-price], [data-quote-extra-guest-discount], input[name="guests"], input[name="extraGuests"], input[name="extraGuestsUnder16"], input[name="extraGuestUnitPrice"], input[name="extraGuestDiscountPercent"]')) {
+      if (target.matches('[data-quote-guests], [data-quote-extra-guest-price], [data-quote-extra-guest-discount], input[name="guests"], input[name="extraGuestUnitPrice"], input[name="extraGuestDiscountPercent"]')) {
         updateQuoteGuestSummary(form);
         schedulePreview();
       }

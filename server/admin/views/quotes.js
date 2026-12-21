@@ -10,8 +10,8 @@ const {
   MANUAL_LINE_KINDS,
   STANDARD_VAT_LINES,
   MAX_MAIN_HOUSE_GUESTS,
+  INCLUDED_GUESTS,
   DEFAULT_EXTRA_GUEST_PRICE,
-  EXTRA_GUEST_AGE_LIMIT,
   statusLabel,
   categoryLabel,
   formatQuoteDate
@@ -219,6 +219,10 @@ function renderQuoteForm(options) {
   const lines = Array.isArray(q.manualLines) ? q.manualLines : [];
   const linesJson = escapeHtml(JSON.stringify(lines));
   const standardVatJson = escapeHtml(JSON.stringify(q.standardVat ?? {}));
+  const isLegacyExtraGuests = computed.legacyExtraGuestRule === true;
+  const totalGuests = computed.totalGuests ?? Number(q.guests || 0);
+  const autoExtraGuests = computed.extraGuests ?? Math.max(0, totalGuests - INCLUDED_GUESTS);
+  const extraGuestCost = computed.rows.find((row) => row.id === 'extraGuests')?.amount ?? 0;
   const buttonLabel = isNew ? 'Skapa offert' : 'Spara ändringar';
   const content = `
     ${pageHeader(isNew ? 'Skapa ny offert' : `Redigera ${q.quoteNumber}`,
@@ -235,7 +239,9 @@ function renderQuoteForm(options) {
       data-quote-number="${escapeHtml(q.quoteNumber || '')}"
       data-etag="${escapeHtml(etag || '')}"
       data-lines="${linesJson}"
+      data-included-guests="${INCLUDED_GUESTS}"
       data-standard-vat="${standardVatJson}">
+      <input type="hidden" name="extraGuestRuleVersion" value="${q.extraGuestRuleVersion === 2 || isNew ? '2' : ''}">
       <section class="form-section">
         <div class="panel-heading"><div><p class="eyebrow">Kund</p><h2>Kontaktuppgifter</h2></div></div>
         <div class="form-grid">
@@ -268,6 +274,7 @@ function renderQuoteForm(options) {
 
       <section class="form-section">
         <div class="panel-heading"><div><p class="eyebrow">Boende</p><h2>Stora huset / Herrgården</h2></div></div>
+        ${isLegacyExtraGuests ? `<div class="notice-banner"><strong>Gammal extragästmodell.</strong> Detta utkast är skapat med den tidigare åldersbaserade modellen. Sparade extragäster och priser är bevarade men behöver granskas manuellt innan offerten skickas. Ingen automatisk migrering görs.</div>` : ''}
         <div class="form-grid">
           <label class="field"><span>Boendeobjekt</span>
             <select name="property">
@@ -275,18 +282,21 @@ function renderQuoteForm(options) {
               ${option('OTHER', 'Annat / specialarrangemang', q.property || 'MAIN_HOUSE')}
             </select>
           </label>
-          <label class="field"><span>Antal gäster som ingår i grundpriset</span><input type="number" name="guests" min="0" max="500" value="${escapeHtml(String(q.guests ?? 0))}" data-quote-guests></label>
-          <label class="field"><span>Extragäster över ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år – ${escapeHtml(formatMoney(DEFAULT_EXTRA_GUEST_PRICE))}/person</span><input type="number" name="extraGuests" min="0" max="500" value="${escapeHtml(String(q.extraGuests ?? 0))}" data-quote-extra-guests></label>
-          <label class="field"><span>Barn/ungdomar ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år eller yngre (extra, debiteras inte)</span><input type="number" name="extraGuestsUnder16" min="0" max="500" value="${escapeHtml(String(q.extraGuestsUnder16 ?? 0))}" data-quote-extra-guests-under16></label>
-          <label class="field"><span>Pris per avgiftsbelagd extragäst (kr inkl. moms)</span><input type="number" name="extraGuestUnitPrice" min="0" step="1" value="${escapeHtml(String(q.extraGuestUnitPrice ?? DEFAULT_EXTRA_GUEST_PRICE))}" data-quote-extra-guest-price></label>
+          <label class="field"><span>${isLegacyExtraGuests ? 'Gäster i grundpriset (legacy)' : 'Totalt antal gäster'}</span><input type="number" name="guests" min="0" max="500" value="${escapeHtml(String(isLegacyExtraGuests ? (q.guests ?? 0) : totalGuests))}" data-quote-guests></label>
+          ${isLegacyExtraGuests ? `<div class="field"><span>Sparade legacy-extragäster</span><p>${escapeHtml(String(q.extraGuests || 0))} avgiftsbelagda, ${escapeHtml(String(q.extraGuestsUnder16 || 0))} ej avgiftsbelagda</p></div>` : `
+          <div class="field"><span>Gäster som ingår i grundpriset</span><p><strong>${INCLUDED_GUESTS}</strong> personer</p></div>
+          <div class="field"><span>Antal extragäster (automatiskt)</span><p data-quote-extra-guests-display><strong>${escapeHtml(String(autoExtraGuests))}</strong></p></div>
+          <div class="field"><span>Total kostnad för extragäster</span><p data-quote-extra-guest-cost><strong>${escapeHtml(formatMoney(extraGuestCost))}</strong></p></div>`}
+          <label class="field"><span>Pris per extragäst (kr inkl. moms)</span><input type="number" name="extraGuestUnitPrice" min="0" step="1" value="${escapeHtml(String(q.extraGuestUnitPrice ?? DEFAULT_EXTRA_GUEST_PRICE))}" data-quote-extra-guest-price></label>
           <label class="field"><span>Rabatt på extragäster (%)</span><input type="number" name="extraGuestDiscountPercent" min="0" max="100" step="0.01" value="${escapeHtml(String(q.extraGuestDiscountPercent ?? 0))}" data-quote-extra-guest-discount></label>
           <label class="field"><span>Övernattande gäster (totalt)</span><input type="number" name="overnightGuests" min="0" max="500" value="${escapeHtml(String(q.overnightGuests ?? 0))}"></label>
-          <div class="field"><span>Totalt antal gäster</span><p data-quote-total-guests><strong>${escapeHtml(String((q.guests ?? 0) + (q.extraGuests ?? 0) + (q.extraGuestsUnder16 ?? 0)))}</strong> (varav ${escapeHtml(String(q.extraGuests ?? 0))} avgiftsbelagda extragäster över ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år)</p></div>
         </div>
-        <p class="price-note">Gäster 16 år eller yngre debiteras aldrig som avgiftsbelagda extragäster. Ange endast personer över ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år i fältet för avgiftsbelagda extragäster. Standardpriset är ${escapeHtml(formatMoney(DEFAULT_EXTRA_GUEST_PRICE))} per person inklusive moms och kan ändras per offert, rabatteras eller sättas till 0 kr för särskild överenskommelse. Dokumentera särskilda överenskommelser under Specialöverenskommelser.</p>
+        <p class="price-note">${isLegacyExtraGuests
+          ? 'Sparade avtalade priser räknas inte om automatiskt. Granska utkastet och kontakta ansvarig innan ny version skapas.'
+          : `Grundpriset för Stora huset / Herrgården inkluderar ${INCLUDED_GUESTS} personer. Varje person utöver ${INCLUDED_GUESTS} kostar ${escapeHtml(formatMoney(DEFAULT_EXTRA_GUEST_PRICE))} inklusive moms. Antalet extragäster beräknas automatiskt från totalt antal gäster. Priset kan ändras per offert, rabatteras eller sättas till 0 kr för särskild överenskommelse. Dokumentera särskilda överenskommelser under Specialöverenskommelser.`}</p>
         <div data-quote-capacity-warning class="notice"${computed.capacityWarnings?.length ? '' : ' hidden'}>${computed.capacityWarnings?.length ? escapeHtml(computed.capacityWarnings.join(' ')) : ''}</div>
         ${computed.extraGuestPriceWarning ? `<p class="notice" data-quote-extra-price-warning>${escapeHtml(computed.extraGuestPriceWarning)}</p>` : '<p class="notice" data-quote-extra-price-warning hidden></p>'}
-        <p class="price-note">Max antal gäster i herrgården enligt den publika bokningsregeln är ${MAX_MAIN_HOUSE_GUESTS}. Kapacitetsvarning visas om gränsen överskrids.</p>
+        <p class="price-note">Bokningsflödet har för närvarande en gräns på ${MAX_MAIN_HOUSE_GUESTS} gäster. Det är en separat kontroll och ändrar inte regeln om att ${INCLUDED_GUESTS} personer ingår i offertens grundpris. Kontrollera alltid övernattningsplatser och arrangemangskapacitet manuellt.</p>
       </section>
 
       <section class="form-section">
@@ -437,6 +447,7 @@ function renderQuoteDetail(options) {
       ` <a class="btn btn-secondary" href="${pdfTarget}">Ladda ned PDF</a>` +
       (isOwner ? ` <a class="btn btn-primary" href="/admin/quotes/${encodeURIComponent(q.quoteNumber)}/edit">Redigera</a>` : ''))}
     ${availabilityBanner(availability)}
+    ${computed.legacyExtraGuestRule ? '<div class="notice-banner"><strong>Gammal extragästmodell.</strong> Detta utkast är skapat med den tidigare åldersbaserade modellen och behöver granskas manuellt. Sparade avtalade priser har inte räknats om automatiskt.</div>' : ''}
     <div class="panel panel-actions">
       <div class="panel-heading">
         <div><p class="eyebrow">Status</p><h2>${escapeHtml(statusLabel(effectiveStatus))}</h2></div>
@@ -475,10 +486,10 @@ function renderQuoteDetail(options) {
         <div><span class="cell-sub">Avresa</span><p>${q.departure ? escapeHtml(formatQuoteDate(q.departure)) : 'Ej fastställt'}</p></div>
         <div><span class="cell-sub">Nätter</span><p>${escapeHtml(String(q.nights || 0))}</p></div>
         <div><span class="cell-sub">Boendeobjekt</span><p>${q.property === 'OTHER' ? 'Annat / specialarrangemang' : 'Stora huset / Herrgården'}</p></div>
-        <div><span class="cell-sub">Gäster som ingår i grundpriset</span><p>${escapeHtml(String(q.guests || 0))}</p></div>
-        <div><span class="cell-sub">Avgiftsbelagda extragäster över ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år</span><p>${escapeHtml(String(q.extraGuests || 0))}${Number(q.extraGuests) > 0 ? ` (${escapeHtml(formatMoney(q.extraGuestUnitPrice ?? DEFAULT_EXTRA_GUEST_PRICE))} per gäst${Number(q.extraGuestDiscountPercent) ? `, ${escapeHtml(String(q.extraGuestDiscountPercent))} % rabatt` : ''})` : ''}</p></div>
-        <div><span class="cell-sub">Barn/ungdomar ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år eller yngre (extra, ej avgiftsbelagda)</span><p>${escapeHtml(String(q.extraGuestsUnder16 || 0))}</p></div>
-        <div><span class="cell-sub">Totalt antal gäster</span><p>${escapeHtml(String((q.guests || 0) + (q.extraGuests || 0) + (q.extraGuestsUnder16 || 0)))}</p></div>
+        <div><span class="cell-sub">Gäster som ingår i grundpriset</span><p>${escapeHtml(String(computed.includedGuests ?? q.guests ?? 0))}</p></div>
+        <div><span class="cell-sub">Extragäster</span><p>${escapeHtml(String(computed.extraGuests ?? 0))}${Number(computed.extraGuests) > 0 ? ` (${escapeHtml(formatMoney(q.extraGuestUnitPrice ?? DEFAULT_EXTRA_GUEST_PRICE))} per gäst${Number(q.extraGuestDiscountPercent) ? `, ${escapeHtml(String(q.extraGuestDiscountPercent))} % rabatt` : ''})` : ''}</p></div>
+        ${computed.legacyExtraGuestRule ? `<div><span class="cell-sub">Legacy-extragäster (ej avgiftsbelagda)</span><p>${escapeHtml(String(computed.extraGuestsUnder16 ?? 0))}</p></div>` : ''}
+        <div><span class="cell-sub">Totalt antal gäster</span><p>${escapeHtml(String(computed.totalGuests ?? 0))}</p></div>
         <div><span class="cell-sub">Övernattande gäster</span><p>${escapeHtml(String(q.overnightGuests || 0))}</p></div>
         <div><span class="cell-sub">Arrangemangsdatum</span><p>${escapeHtml(q.eventDates || '—')}${q.eventStart ? ` (${escapeHtml(q.eventStart)} – ${escapeHtml(q.eventEnd || '')})` : ''}</p></div>
         <div class="field-wide"><span class="cell-sub">Beskrivning av upplägget</span><p>${escapeHtml(q.stayDescription || '—')}</p></div>

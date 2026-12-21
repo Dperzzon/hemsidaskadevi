@@ -13,8 +13,7 @@ const {
 const { loadRules } = require('../../booking/rules');
 const {
   quoteDocumentData,
-  QUOTE_TEMPLATE_VERSION,
-  EXTRA_GUEST_AGE_LIMIT
+  QUOTE_TEMPLATE_VERSION
 } = require('../quotes/model');
 
 const DOCUMENT_KINDS = Object.freeze({
@@ -366,12 +365,13 @@ function buildStandaloneQuoteModel(quoteData, computed, options = {}) {
       arrivalText: data.arrivalText,
       departureText: data.departureText,
       nights: data.nights,
+      property: data.property,
       guests: data.totalGuests,
-      guestsIncluded: data.guests,
+      guestsIncluded: data.includedGuests ?? data.guests,
       extraGuests: data.extraGuests,
       extraGuestsUnder16: data.extraGuestsUnder16,
       extraGuestUnitPrice: data.extraGuestUnitPrice,
-      extraGuestAgeLimit: EXTRA_GUEST_AGE_LIMIT,
+      legacyExtraGuestRule: data.legacyExtraGuestRule === true,
       overnightGuests: data.overnightGuests,
       hasDates,
       preliminary: Boolean(data.preliminary)

@@ -912,7 +912,12 @@ async function handleApi(req, res, url, context) {
     if (!guardWrite(req, res, context)) return;
     const parsed = await readBodyOrError(req, res);
     if (!parsed) return;
-    const normalized = normalizeQuoteInput(parsed.body, { now });
+    const normalized = normalizeQuoteInput({
+      ...parsed.body,
+      extraGuestRuleVersion: parsed.body.extraGuestRuleVersion === undefined
+        ? 2
+        : parsed.body.extraGuestRuleVersion
+    }, { now });
     const computed = computeQuote(normalized);
     sendJson(req, res, 200, {
       totalNet: computed.totals.totalNet,
@@ -924,6 +929,11 @@ async function handleApi(req, res, url, context) {
       extraGuestPriceWarning: computed.extraGuestPriceWarning,
       preliminary: computed.preliminary,
       totalGuests: computed.totalGuests,
+      includedGuests: computed.includedGuests,
+      extraGuests: computed.extraGuests,
+      extraGuestsUnder16: computed.extraGuestsUnder16,
+      legacyExtraGuestRule: computed.legacyExtraGuestRule,
+      needsExtraGuestReview: computed.needsExtraGuestReview,
       property: computed.property,
       rows: computed.rows.map((row) => ({
         id: row.id,
@@ -1461,7 +1471,10 @@ function createAdminRequestListener(options = {}) {
           addons: {},
           standardVat: {},
           manualLines: [],
-          useStandardPricing: false
+          useStandardPricing: false,
+          extraGuestRuleVersion: 2,
+          extraGuests: 0,
+          extraGuestsUnder16: 0
         };
         const computed = computeQuote(quote);
         sendHtml(req, res, 200, renderQuoteForm({
