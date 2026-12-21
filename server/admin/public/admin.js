@@ -790,6 +790,7 @@
       property: formValue(form, 'property') || 'MAIN_HOUSE',
       guests: Number(formValue(form, 'guests') || 0),
       extraGuests: Number(formValue(form, 'extraGuests') || 0),
+      extraGuestsUnder16: Number(formValue(form, 'extraGuestsUnder16') || 0),
       extraGuestUnitPrice: Number(formValue(form, 'extraGuestUnitPrice') || 0),
       extraGuestDiscountPercent: Number(formValue(form, 'extraGuestDiscountPercent') || 0),
       overnightGuests: Number(formValue(form, 'overnightGuests') || 0),
@@ -1192,13 +1193,14 @@
   function updateQuoteGuestSummary(form) {
     const guests = Number(formValue(form, 'guests') || 0);
     const extra = Number(formValue(form, 'extraGuests') || 0);
-    const total = Math.max(0, guests) + Math.max(0, extra);
+    const extraUnder16 = Number(formValue(form, 'extraGuestsUnder16') || 0);
+    const total = Math.max(0, guests) + Math.max(0, extra) + Math.max(0, extraUnder16);
     const target = form.querySelector('[data-quote-total-guests]');
     if (target) {
       target.textContent = '';
       const strong = document.createElement('strong');
       strong.textContent = String(total);
-      target.append(strong, ` (varav ${Math.max(0, extra)} extragäster)`);
+      target.append(strong, ` (varav ${Math.max(0, extra)} avgiftsbelagda extragäster över 16 år)`);
     }
   }
 
@@ -1294,7 +1296,7 @@
     };
     form.addEventListener('input', (event) => {
       const target = event.target;
-      if (target.matches('[data-quote-guests], [data-quote-extra-guests], [data-quote-extra-guest-price], [data-quote-extra-guest-discount], input[name="guests"], input[name="extraGuests"], input[name="extraGuestUnitPrice"], input[name="extraGuestDiscountPercent"]')) {
+      if (target.matches('[data-quote-guests], [data-quote-extra-guests], [data-quote-extra-guests-under16], [data-quote-extra-guest-price], [data-quote-extra-guest-discount], input[name="guests"], input[name="extraGuests"], input[name="extraGuestsUnder16"], input[name="extraGuestUnitPrice"], input[name="extraGuestDiscountPercent"]')) {
         updateQuoteGuestSummary(form);
         schedulePreview();
       }

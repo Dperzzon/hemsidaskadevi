@@ -10,6 +10,8 @@ const {
   MANUAL_LINE_KINDS,
   STANDARD_VAT_LINES,
   MAX_MAIN_HOUSE_GUESTS,
+  DEFAULT_EXTRA_GUEST_PRICE,
+  EXTRA_GUEST_AGE_LIMIT,
   statusLabel,
   categoryLabel,
   formatQuoteDate
@@ -274,13 +276,14 @@ function renderQuoteForm(options) {
             </select>
           </label>
           <label class="field"><span>Antal gäster som ingår i grundpriset</span><input type="number" name="guests" min="0" max="500" value="${escapeHtml(String(q.guests ?? 0))}" data-quote-guests></label>
-          <label class="field"><span>Extragäster</span><input type="number" name="extraGuests" min="0" max="500" value="${escapeHtml(String(q.extraGuests ?? 0))}" data-quote-extra-guests></label>
-          <label class="field"><span>Pris per extragäst (kr)</span><input type="number" name="extraGuestUnitPrice" min="0" step="1" value="${escapeHtml(String(q.extraGuestUnitPrice ?? 0))}" data-quote-extra-guest-price></label>
+          <label class="field"><span>Extragäster över ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år – ${escapeHtml(formatMoney(DEFAULT_EXTRA_GUEST_PRICE))}/person</span><input type="number" name="extraGuests" min="0" max="500" value="${escapeHtml(String(q.extraGuests ?? 0))}" data-quote-extra-guests></label>
+          <label class="field"><span>Barn/ungdomar ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år eller yngre (extra, debiteras inte)</span><input type="number" name="extraGuestsUnder16" min="0" max="500" value="${escapeHtml(String(q.extraGuestsUnder16 ?? 0))}" data-quote-extra-guests-under16></label>
+          <label class="field"><span>Pris per avgiftsbelagd extragäst (kr inkl. moms)</span><input type="number" name="extraGuestUnitPrice" min="0" step="1" value="${escapeHtml(String(q.extraGuestUnitPrice ?? DEFAULT_EXTRA_GUEST_PRICE))}" data-quote-extra-guest-price></label>
           <label class="field"><span>Rabatt på extragäster (%)</span><input type="number" name="extraGuestDiscountPercent" min="0" max="100" step="0.01" value="${escapeHtml(String(q.extraGuestDiscountPercent ?? 0))}" data-quote-extra-guest-discount></label>
           <label class="field"><span>Övernattande gäster (totalt)</span><input type="number" name="overnightGuests" min="0" max="500" value="${escapeHtml(String(q.overnightGuests ?? 0))}"></label>
-          <div class="field"><span>Totalt antal gäster</span><p data-quote-total-guests><strong>${escapeHtml(String((q.guests ?? 0) + (q.extraGuests ?? 0)))}</strong> (varav ${escapeHtml(String(q.extraGuests ?? 0))} extragäster)</p></div>
+          <div class="field"><span>Totalt antal gäster</span><p data-quote-total-guests><strong>${escapeHtml(String((q.guests ?? 0) + (q.extraGuests ?? 0) + (q.extraGuestsUnder16 ?? 0)))}</strong> (varav ${escapeHtml(String(q.extraGuests ?? 0))} avgiftsbelagda extragäster över ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år)</p></div>
         </div>
-        <p class="price-note">Extragäster debiteras enligt priset per extragäst ovan och får samma momssats som boendet. Priset kan alltid justeras per offert utan att den globala prislistan ändras.</p>
+        <p class="price-note">Gäster 16 år eller yngre debiteras aldrig som avgiftsbelagda extragäster. Ange endast personer över ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år i fältet för avgiftsbelagda extragäster. Standardpriset är ${escapeHtml(formatMoney(DEFAULT_EXTRA_GUEST_PRICE))} per person inklusive moms och kan ändras per offert, rabatteras eller sättas till 0 kr för särskild överenskommelse. Dokumentera särskilda överenskommelser under Specialöverenskommelser.</p>
         <div data-quote-capacity-warning class="notice"${computed.capacityWarnings?.length ? '' : ' hidden'}>${computed.capacityWarnings?.length ? escapeHtml(computed.capacityWarnings.join(' ')) : ''}</div>
         ${computed.extraGuestPriceWarning ? `<p class="notice" data-quote-extra-price-warning>${escapeHtml(computed.extraGuestPriceWarning)}</p>` : '<p class="notice" data-quote-extra-price-warning hidden></p>'}
         <p class="price-note">Max antal gäster i herrgården enligt den publika bokningsregeln är ${MAX_MAIN_HOUSE_GUESTS}. Kapacitetsvarning visas om gränsen överskrids.</p>
@@ -473,8 +476,9 @@ function renderQuoteDetail(options) {
         <div><span class="cell-sub">Nätter</span><p>${escapeHtml(String(q.nights || 0))}</p></div>
         <div><span class="cell-sub">Boendeobjekt</span><p>${q.property === 'OTHER' ? 'Annat / specialarrangemang' : 'Stora huset / Herrgården'}</p></div>
         <div><span class="cell-sub">Gäster som ingår i grundpriset</span><p>${escapeHtml(String(q.guests || 0))}</p></div>
-        <div><span class="cell-sub">Extragäster</span><p>${escapeHtml(String(q.extraGuests || 0))}${Number(q.extraGuests) > 0 ? ` (${escapeHtml(formatMoney(q.extraGuestUnitPrice || 0))} per gäst${Number(q.extraGuestDiscountPercent) ? `, ${escapeHtml(String(q.extraGuestDiscountPercent))} % rabatt` : ''})` : ''}</p></div>
-        <div><span class="cell-sub">Totalt antal gäster</span><p>${escapeHtml(String((q.guests || 0) + (q.extraGuests || 0)))}</p></div>
+        <div><span class="cell-sub">Avgiftsbelagda extragäster över ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år</span><p>${escapeHtml(String(q.extraGuests || 0))}${Number(q.extraGuests) > 0 ? ` (${escapeHtml(formatMoney(q.extraGuestUnitPrice ?? DEFAULT_EXTRA_GUEST_PRICE))} per gäst${Number(q.extraGuestDiscountPercent) ? `, ${escapeHtml(String(q.extraGuestDiscountPercent))} % rabatt` : ''})` : ''}</p></div>
+        <div><span class="cell-sub">Barn/ungdomar ${escapeHtml(String(EXTRA_GUEST_AGE_LIMIT))} år eller yngre (extra, ej avgiftsbelagda)</span><p>${escapeHtml(String(q.extraGuestsUnder16 || 0))}</p></div>
+        <div><span class="cell-sub">Totalt antal gäster</span><p>${escapeHtml(String((q.guests || 0) + (q.extraGuests || 0) + (q.extraGuestsUnder16 || 0)))}</p></div>
         <div><span class="cell-sub">Övernattande gäster</span><p>${escapeHtml(String(q.overnightGuests || 0))}</p></div>
         <div><span class="cell-sub">Arrangemangsdatum</span><p>${escapeHtml(q.eventDates || '—')}${q.eventStart ? ` (${escapeHtml(q.eventStart)} – ${escapeHtml(q.eventEnd || '')})` : ''}</p></div>
         <div class="field-wide"><span class="cell-sub">Beskrivning av upplägget</span><p>${escapeHtml(q.stayDescription || '—')}</p></div>

@@ -545,8 +545,11 @@ function drawStandaloneQuoteBody(ctx) {
     );
   }
   if (stay.extraGuests) {
-    arrangementFacts.push(['Varav extragäster', String(stay.extraGuests)]);
+    arrangementFacts.push([`Varav extragäster över ${stay.extraGuestAgeLimit || 16} år`, String(stay.extraGuests)]);
     arrangementFacts.push(['Gäster i grundpriset', String(stay.guestsIncluded || 0)]);
+  }
+  if (stay.extraGuestsUnder16) {
+    arrangementFacts.push([`Barn/ungdomar ${stay.extraGuestAgeLimit || 16} år eller yngre`, String(stay.extraGuestsUnder16)]);
   }
   if (stay.overnightGuests) arrangementFacts.push(['Övernattande gäster', String(stay.overnightGuests)]);
   if (event.eventDates) arrangementFacts.push(['Arrangemangsdatum', event.eventDates]);

@@ -21,6 +21,11 @@
     "tidigIncheckning": 500,
     "senUtcheckning": 500
   },
+  "extraGuests": {
+    "pricePerGuest": 200,
+    "ageLimitYears": 16,
+    "note": "Standardpris per avgiftsbelagd extragäst över 16 år, inklusive moms. Gäster 16 år eller yngre debiteras inte."
+  },
   "peakExemptFromDiscounts": false,
   "peakPeriods": [
     { "id": "pask-2026", "label": "Påsk (skärtorsdag–annandag påsk)", "year": 2026, "start": "2026-04-02", "end": "2026-04-06", "approved": true,

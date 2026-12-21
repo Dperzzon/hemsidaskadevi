@@ -11,7 +11,7 @@ const {
   contactBlockText,
   formatSek
 } = require('../../booking/mail-templates');
-const { quoteDocumentData, formatQuoteDate } = require('./model');
+const { quoteDocumentData, formatQuoteDate, EXTRA_GUEST_AGE_LIMIT } = require('./model');
 
 function linesToHtml(text) {
   if (!text) return '';
@@ -83,8 +83,11 @@ function buildQuoteEmail({ quoteData, computed, terms, termsVersion, subject, me
   }
   if (data.totalGuests || data.guests) stayRows.push(['Antal gäster', String(data.totalGuests || data.guests || 0)]);
   if (data.extraGuests) {
-    stayRows.push(['Varav extragäster', String(data.extraGuests)]);
+    stayRows.push([`Varav extragäster över ${EXTRA_GUEST_AGE_LIMIT} år`, String(data.extraGuests)]);
     stayRows.push(['Gäster i grundpriset', String(data.guests || 0)]);
+  }
+  if (data.extraGuestsUnder16) {
+    stayRows.push([`Barn/ungdomar ${EXTRA_GUEST_AGE_LIMIT} år eller yngre`, String(data.extraGuestsUnder16)]);
   }
   if (data.overnightGuests) stayRows.push(['Övernattande gäster', String(data.overnightGuests)]);
   if (data.eventDates) stayRows.push(['Arrangemangsdatum', data.eventDates]);

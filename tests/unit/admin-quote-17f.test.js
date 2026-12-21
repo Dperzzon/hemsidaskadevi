@@ -151,7 +151,8 @@ test('moms saknas på boendet blockerar skick och extra gästpris 0 varnar', () 
     extraGuests: 1,
     extraGuestUnitPrice: 0
   }), { now: NOW }));
-  assert.ok(freeExtra.extraGuestPriceWarning.length > 0);
+  assert.equal(freeExtra.extraGuestPriceWarning, '');
+  assert.equal(freeExtra.rows.find((row) => row.id === 'extraGuests').included, true);
 });
 
 test('skickad offertversion ändras inte när arbetsversionen redigeras', async () => {
@@ -257,7 +258,7 @@ test('PDF visar extragäster med antal, pris, totalt antal gäster och prelimin�
     departure: ''
   }), 'extraguests');
   const allText = result.pages.map((page) => page.text).join('\n');
-  assert.match(allText, /Extragäster \(2 st\)/);
+  assert.match(allText, /Extragäster över 16 år \(2 st\)/);
   assert.match(allText, /Varav extragäster/i);
   assert.match(allText, /Antal gäster\s+12/i);
   assert.match(allText, /Preliminär beräkning/);

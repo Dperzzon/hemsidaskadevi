@@ -817,10 +817,13 @@ test('offertformuläret visar momsval för boende och fält för extragäster', 
     assert.equal(page.status, 200);
     assert.match(page.body, /name="standardVat_lodging"/);
     assert.match(page.body, /name="extraGuests"/);
+    assert.match(page.body, /name="extraGuestsUnder16"/);
     assert.match(page.body, /name="extraGuestUnitPrice"/);
     assert.match(page.body, /name="extraGuestDiscountPercent"/);
     assert.match(page.body, /name="property"/);
     assert.match(page.body, /Stora huset \/ Herrgården/);
+    assert.match(page.body, /Extragäster över 16 år – 200 kr\/person/);
+    assert.match(page.body, /value="200"/);
 
     const preview = await request(port, '/api/admin/quotes/price-preview', {
       method: 'POST',
