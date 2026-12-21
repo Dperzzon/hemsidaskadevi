@@ -6,7 +6,7 @@
 
 const { quote, CONFIG } = require('../../booking/pricing');
 const { EMAIL_PATTERN } = require('../../booking/outbox');
-const { formatDateKey, formatMoney, todayKey } = require('../domain');
+const { formatDateKey, formatMoney, todayKey, validDateKey } = require('../domain');
 
 const QUOTE_TEMPLATE_VERSION = 'quote-pdf-v2';
 const QUOTE_VALID_DAYS = 30;
@@ -151,7 +151,12 @@ function intOrZero(value) {
 }
 
 function isDateKey(value) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(String(value ?? ''));
+  return typeof value === 'string' && validDateKey(value.trim());
+}
+
+function normalizeDateKey(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return isDateKey(text) ? text : '';
 }
 
 function addDays(dateKey, days) {
@@ -271,13 +276,13 @@ function normalizeQuoteInput(input = {}, options = {}) {
   const now = options.now ?? new Date();
   const defaultQuoteDate = todayKey(now);
   const customerInput = source.customer && typeof source.customer === 'object' ? source.customer : {};
-  const quoteDate = isDateKey(source.quoteDate) ? source.quoteDate : defaultQuoteDate;
-  const validUntilInput = isDateKey(source.validUntil) ? source.validUntil : '';
+  const quoteDate = normalizeDateKey(source.quoteDate) || defaultQuoteDate;
+  const validUntilInput = normalizeDateKey(source.validUntil);
   const validUntil = validUntilInput || addDays(quoteDate, QUOTE_VALID_DAYS);
   const category = CATEGORY_LABEL.has(source.category) ? source.category : 'LODGING';
 
-  let arrival = isDateKey(source.arrival) ? source.arrival : '';
-  let departure = isDateKey(source.departure) ? source.departure : '';
+  let arrival = normalizeDateKey(source.arrival);
+  let departure = normalizeDateKey(source.departure);
   if (!arrival || !departure) {
     arrival = '';
     departure = '';
@@ -303,8 +308,8 @@ function normalizeQuoteInput(input = {}, options = {}) {
     ? nonNegative(source.extraGuestUnitPrice, 0)
     : DEFAULT_EXTRA_GUEST_PRICE;
   const extraGuestDiscountPercent = Math.min(100, nonNegative(source.extraGuestDiscountPercent, 0));
-  let eventStart = isDateKey(source.eventStart) ? source.eventStart : '';
-  let eventEnd = isDateKey(source.eventEnd) ? source.eventEnd : '';
+  let eventStart = normalizeDateKey(source.eventStart);
+  let eventEnd = normalizeDateKey(source.eventEnd);
   if (!eventStart || !eventEnd) {
     eventStart = '';
     eventEnd = '';
@@ -398,11 +403,12 @@ function buildStandardLines(quoteData) {
   let pricing = null;
 
   if (quoteData.useStandardPricing && quoteData.arrival && quoteData.departure) {
+    const linenCount = quoteData.addons?.lakan ? intOrZero(quoteData.addons.linenCount) : 0;
     const result = quote({
       arrival: quoteData.arrival,
       departure: quoteData.departure,
       addons: quoteData.addons,
-      guests: extraState.totalGuests
+      guests: Math.max(extraState.totalGuests, linenCount)
     });
     if (!result.incomplete) pricing = result;
   }
@@ -696,6 +702,9 @@ function validateQuoteForSend(quoteData, computed) {
   if (!isDateKey(quoteData.validUntil)) fields.validUntil = 'Giltighetstid krävs.';
   if (isDateKey(quoteData.quoteDate) && isDateKey(quoteData.validUntil) && quoteData.validUntil < quoteData.quoteDate) {
     fields.validUntil = 'Giltighetstiden måste vara efter offertdatumet.';
+  }
+  if (isDateKey(quoteData.arrival) && isDateKey(quoteData.departure) && quoteData.departure <= quoteData.arrival) {
+    fields.departure = 'Avresedatum måste vara efter ankomstdatum.';
   }
   if (quoteData.useStandardPricing && !computed.standard && computed.rows.length === 0) {
     fields.lines = 'Ange datum för ordinarie boendeberäkning eller lägg till prisrader.';

@@ -155,7 +155,19 @@
     const fieldMessages = error.fields && typeof error.fields === 'object'
       ? Object.values(error.fields).filter(Boolean)
       : [];
-    return [error.message, ...fieldMessages].filter(Boolean).join(' ');
+    const messages = [error.message, ...fieldMessages]
+      .filter(Boolean)
+      .map((message) => String(message).trim())
+      .filter(Boolean);
+    return [...new Set(messages)].join(' ');
+  }
+
+  function clearFormError(form) {
+    const target = form?.querySelector('[data-form-error]');
+    if (target) {
+      target.textContent = '';
+      target.hidden = true;
+    }
   }
 
   function showFormError(form, message) {
@@ -1213,21 +1225,51 @@
     }
   });
 
+  function isValidDateKey(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
+    const parts = String(value).split('-').map(Number);
+    const timestamp = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+    const date = new Date(timestamp);
+    return date.getUTCFullYear() === parts[0] &&
+      date.getUTCMonth() === parts[1] - 1 &&
+      date.getUTCDate() === parts[2];
+  }
+
+  function nightsBetweenDateKeys(arrival, departure) {
+    if (!isValidDateKey(arrival) || !isValidDateKey(departure)) return 0;
+    const start = Date.UTC(
+      Number(arrival.slice(0, 4)), Number(arrival.slice(5, 7)) - 1, Number(arrival.slice(8, 10))
+    );
+    const end = Date.UTC(
+      Number(departure.slice(0, 4)), Number(departure.slice(5, 7)) - 1, Number(departure.slice(8, 10))
+    );
+    const nights = Math.round((end - start) / 86400000);
+    return Number.isFinite(nights) && nights > 0 ? nights : 0;
+  }
+
   function updateQuoteNights(form) {
     const target = form.querySelector('[data-quote-nights], input[name="nights"]');
     if (!target) return 0;
-    const arrival = formValue(form, 'arrival');
-    const departure = formValue(form, 'departure');
-    let nights = 0;
-    if (/^\d{4}-\d{2}-\d{2}$/.test(arrival) && /^\d{4}-\d{2}-\d{2}$/.test(departure)) {
-      const start = Date.parse(`${arrival}T00:00:00Z`);
-      const end = Date.parse(`${departure}T00:00:00Z`);
-      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
-        nights = Math.round((end - start) / 86400000);
-      }
-    }
+    const arrival = formValue(form, 'arrival').trim();
+    const departure = formValue(form, 'departure').trim();
+    const nights = nightsBetweenDateKeys(arrival, departure);
     target.value = nights > 0 ? String(nights) : '';
     return nights;
+  }
+
+  function updateQuoteLinenFields(form, changedField) {
+    const checkbox = form.querySelector('[data-quote-lakan], input[name="lakan"]');
+    const count = form.querySelector('[data-quote-linen-count], input[name="linenCount"]');
+    if (!checkbox || !count) return;
+    if (changedField === 'checkbox') {
+      if (checkbox.checked && count.value.trim() === '') {
+        const guests = Math.max(0, Math.trunc(Number(formValue(form, 'guests') || 0)));
+        count.value = String(Math.min(28, guests));
+      }
+    } else if (changedField === 'count') {
+      const number = Math.max(0, Math.trunc(Number(count.value || 0)));
+      if (number > 0 && !checkbox.checked) checkbox.checked = true;
+    }
   }
 
   function updateQuoteGuestSummary(form) {
@@ -1324,13 +1366,27 @@
     }
   }
 
+  const quotePreviewSequences = new WeakMap();
   async function refreshQuotePreview(form, button) {
+    if (!form) return null;
+    const sequence = (quotePreviewSequences.get(form) || 0) + 1;
+    quotePreviewSequences.set(form, sequence);
+    const arrival = formValue(form, 'arrival').trim();
+    const departure = formValue(form, 'departure').trim();
+    if (isValidDateKey(arrival) && isValidDateKey(departure) && departure <= arrival) {
+      showFormError(form, 'Avresedatum måste vara efter ankomstdatum.');
+      return null;
+    }
+    if (isValidDateKey(arrival) && isValidDateKey(departure)) clearFormError(form);
     if (button) button.disabled = true;
     try {
       const data = await api('/api/admin/quotes/price-preview', { body: quotePayloadFromForm(form) });
+      if (quotePreviewSequences.get(form) !== sequence) return null;
+      clearFormError(form);
       updateQuoteWarnings(form, data);
       return data;
     } catch (error) {
+      if (quotePreviewSequences.get(form) !== sequence) return null;
       showFormError(form, errorText(error));
       return null;
     } finally {
@@ -1349,20 +1405,30 @@
   document.querySelectorAll('form[data-admin-form="quote"]').forEach((form) => {
     updateQuoteNights(form);
     updateQuoteGuestSummary(form);
+    updateQuoteLinenFields(form, 'init');
     updateQuoteVatWarnings(form);
     const isGuestField = (target) => target.matches('[data-quote-guests], [data-quote-extra-guest-price], [data-quote-extra-guest-discount], input[name="guests"], input[name="extraGuestUnitPrice"], input[name="extraGuestDiscountPercent"]');
     const isDateField = (target) => target.matches('input[name="arrival"], input[name="departure"]');
+    const isLakanField = (target) => target.matches('input[name="lakan"], input[name="linenCount"]');
     form.addEventListener('input', (event) => {
       const target = event.target;
-      if (isDateField(target)) updateQuoteNights(form);
+      if (isDateField(target)) {
+        clearFormError(form);
+        updateQuoteNights(form);
+      }
       if (isGuestField(target)) updateQuoteGuestSummary(form);
+      if (isLakanField(target)) updateQuoteLinenFields(form, target.name === 'lakan' ? 'checkbox' : 'count');
       if (target.matches('select[data-standard-vat-select], input[data-standard-vat-included]')) updateQuoteVatWarnings(form);
       scheduleQuotePreview(form);
     });
     form.addEventListener('change', (event) => {
       const target = event.target;
-      if (isDateField(target)) updateQuoteNights(form);
+      if (isDateField(target)) {
+        clearFormError(form);
+        updateQuoteNights(form);
+      }
       if (isGuestField(target)) updateQuoteGuestSummary(form);
+      if (isLakanField(target)) updateQuoteLinenFields(form, target.name === 'lakan' ? 'checkbox' : 'count');
       if (target.matches('select[data-standard-vat-select], input[data-standard-vat-included]')) updateQuoteVatWarnings(form);
       scheduleQuotePreview(form);
     });

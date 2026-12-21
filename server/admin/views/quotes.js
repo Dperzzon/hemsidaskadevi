@@ -319,8 +319,8 @@ function renderQuoteForm(options) {
           <label class="check-row"><input type="checkbox" name="extrahus"${q.addons?.extrahus ? ' checked' : ''}> <span>Extrahus</span></label>
           <label class="field field-inline"><span>Extrahusnätter</span><input type="number" name="extrahusNights" min="1" value="${escapeHtml(String(q.addons?.extrahusNights ?? 1))}"></label>
           <label class="field field-inline"><span>Gäster i extrahus</span><input type="number" name="extrahusGuests" min="1" max="6" value="${escapeHtml(String(q.addons?.extrahusGuests ?? 1))}"></label>
-          <label class="check-row"><input type="checkbox" name="lakan"${q.addons?.lakan ? ' checked' : ''}> <span>Lakan och handdukar</span></label>
-          <label class="field field-inline"><span>Antal lakan</span><input type="number" name="linenCount" min="0" max="28" value="${escapeHtml(String(q.addons?.linenCount ?? 0))}"></label>
+          <label class="check-row"><input type="checkbox" name="lakan" data-quote-lakan${q.addons?.lakan ? ' checked' : ''}> <span>Lakan och handdukar</span></label>
+          <label class="field field-inline"><span>Antal lakan</span><input type="number" name="linenCount" data-quote-linen-count min="0" max="28" value="${escapeHtml(String(q.addons?.linenCount ?? 0))}"></label>
           <label class="check-row"><input type="checkbox" name="ved"${q.addons?.ved ? ' checked' : ''}> <span>Ved</span></label>
           <label class="check-row"><input type="checkbox" name="tidigIncheckning"${q.addons?.tidigIncheckning ? ' checked' : ''}> <span>Tidig incheckning</span></label>
           <label class="check-row"><input type="checkbox" name="senUtcheckning"${q.addons?.senUtcheckning ? ' checked' : ''}> <span>Sen utcheckning</span></label>
