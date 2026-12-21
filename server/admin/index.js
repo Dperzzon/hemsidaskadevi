@@ -74,9 +74,14 @@ const {
   QuoteError,
   normalizeQuoteInput,
   computeQuote,
+  validateQuoteForSend,
   addDays,
   QUOTE_VALID_DAYS
 } = require('./quotes/model');
+const {
+  buildPriceOverview,
+  renderPriceOverviewHtml
+} = require('./quotes/overview');
 const {
   createDemoAttachmentStore,
   createBlobAttachmentStore
@@ -920,6 +925,8 @@ async function handleApi(req, res, url, context) {
         : parsed.body.extraGuestRuleVersion
     }, { now });
     const computed = computeQuote(normalized);
+    const validation = validateQuoteForSend(normalized, computed);
+    const overview = buildPriceOverview(normalized, computed, validation);
     sendJson(req, res, 200, {
       totalNet: computed.totals.totalNet,
       totalVat: computed.totals.totalVat,
@@ -936,13 +943,47 @@ async function handleApi(req, res, url, context) {
       legacyExtraGuestRule: computed.legacyExtraGuestRule,
       needsExtraGuestReview: computed.needsExtraGuestReview,
       property: computed.property,
+      nights: normalized.nights,
+      validation: {
+        ok: validation.ok,
+        errors: validation.errors,
+        fields: validation.fields
+      },
+      standard: computed.standard
+        ? {
+            nights: computed.standard.nights,
+            lodgingBase: computed.standard.lodgingBase,
+            discount: computed.standard.discount,
+            discountAmount: computed.standard.discountAmount,
+            lodgingAfterDiscount: computed.standard.lodgingAfterDiscount,
+            addonsTotal: computed.standard.addonsTotal
+          }
+        : null,
+      vatRows: computed.vatRows.map((row) => ({
+        rate: row.rate,
+        net: row.net,
+        vat: row.vat,
+        gross: row.gross
+      })),
+      overview,
+      overviewHtml: renderPriceOverviewHtml(overview),
       rows: computed.rows.map((row) => ({
         id: row.id,
+        kind: row.kind,
         label: row.label,
+        description: row.description,
         quantity: row.quantity,
         unitPrice: row.unitPrice,
+        discountPercent: row.discountPercent,
+        discountAmount: row.discountAmount,
         amount: row.amount,
-        vatRate: row.vatRate
+        netAmount: row.netAmount,
+        vatAmount: row.vatAmount,
+        grossAmount: row.grossAmount,
+        vatRate: row.vatRate,
+        vatIncluded: row.vatIncluded,
+        included: row.included,
+        source: row.source
       }))
     });
     return;

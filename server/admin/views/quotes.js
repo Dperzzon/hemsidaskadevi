@@ -15,8 +15,13 @@ const {
   EXTRA_GUEST_RULE_VERSION,
   statusLabel,
   categoryLabel,
-  formatQuoteDate
+  formatQuoteDate,
+  validateQuoteForSend
 } = require('../quotes/model');
+const {
+  buildPriceOverview,
+  renderPriceOverviewHtml
+} = require('../quotes/overview');
 
 function option(value, label, selected) {
   return `<option value="${escapeHtml(value)}"${String(value) === String(selected) ? ' selected' : ''}>${escapeHtml(label)}</option>`;
@@ -229,6 +234,8 @@ function renderQuoteForm(options) {
   const totalGuests = computed.totalGuests ?? Number(q.guests || 0);
   const autoExtraGuests = computed.extraGuests ?? Math.max(0, totalGuests - INCLUDED_GUESTS);
   const extraGuestCost = computed.rows.find((row) => row.id === 'extraGuests')?.amount ?? 0;
+  const quoteValidation = validateQuoteForSend(q, computed);
+  const overviewHtml = renderPriceOverviewHtml(buildPriceOverview(q, computed, quoteValidation));
   const buttonLabel = isNew ? 'Skapa offert' : 'Spara ändringar';
   const content = `
     ${pageHeader(isNew ? 'Skapa ny offert' : `Redigera ${q.quoteNumber}`,
@@ -248,6 +255,8 @@ function renderQuoteForm(options) {
       data-included-guests="${INCLUDED_GUESTS}"
       data-standard-vat="${standardVatJson}">
       <input type="hidden" name="extraGuestRuleVersion" value="${q.extraGuestRuleVersion === EXTRA_GUEST_RULE_VERSION || isNew ? String(EXTRA_GUEST_RULE_VERSION) : ''}">
+      <div class="quote-builder">
+        <div class="quote-builder-main">
       <section class="form-section">
         <div class="panel-heading"><div><p class="eyebrow">Kund</p><h2>Kontaktuppgifter</h2></div></div>
         <div class="form-grid">
@@ -269,13 +278,10 @@ function renderQuoteForm(options) {
           <label class="field"><span>Giltig till</span><input type="date" name="validUntil" value="${escapeHtml(q.validUntil || '')}"></label>
           <label class="field"><span>Ankomstdatum</span><input type="date" name="arrival" value="${escapeHtml(q.arrival || '')}"></label>
           <label class="field"><span>Avresedatum</span><input type="date" name="departure" value="${escapeHtml(q.departure || '')}"></label>
-          <label class="field"><span>Antal nätter</span><input type="number" name="nights" min="0" value="${escapeHtml(String(q.nights ?? ''))}" readonly></label>
-          <label class="field"><span>Arrangemang från</span><input type="date" name="eventStart" value="${escapeHtml(q.eventStart || '')}"></label>
-          <label class="field"><span>Arrangemang till</span><input type="date" name="eventEnd" value="${escapeHtml(q.eventEnd || '')}"></label>
-          <label class="field"><span>Arrangemangsdatum (fritext)</span><input type="text" name="eventDates" maxlength="200" value="${escapeHtml(q.eventDates || '')}"></label>
+          <label class="field"><span>Antal nätter</span><input type="number" name="nights" min="0" value="${escapeHtml(q.nights ? String(q.nights) : '')}" readonly tabindex="-1" data-quote-nights aria-readonly="true" placeholder="Beräknas automatiskt"></label>
           <label class="field field-wide"><span>Beskrivning av upplägget</span><textarea name="stayDescription" rows="3" maxlength="4000">${escapeHtml(q.stayDescription || '')}</textarea></label>
         </div>
-        <p class="price-note">Det går att spara en offert utan fastställda datum. Tillgängligheten kan förändras fram till faktisk bokningsbekräftelse.</p>
+        <p class="price-note">Antal nätter beräknas automatiskt från ankomstdatum och avresedatum. Det går att spara en offert utan fastställda datum. Tillgängligheten kan förändras fram till faktisk bokningsbekräftelse.</p>
       </section>
 
       <section class="form-section">
@@ -335,20 +341,6 @@ function renderQuoteForm(options) {
       </section>
 
       <section class="form-section">
-        <div class="panel-heading"><div><p class="eyebrow">Prisöversikt</p><h2>Beräknat belopp</h2></div>
-          <button class="btn btn-secondary btn-small" type="button" data-quote-price-preview>Beräkna pris</button>
-        </div>
-        <div data-quote-price-preview-result class="notice-banner">
-          <strong>Totalt inkl. moms: ${escapeHtml(formatMoney(computed.totals.totalGross))}</strong>
-          <span>Exkl. moms ${escapeHtml(formatMoney(computed.totals.totalNet))} · Moms ${escapeHtml(formatMoney(computed.totals.totalVat))}</span>
-          ${computed.preliminary ? '<br><span>Preliminär beräkning – datum är inte fastställda.</span>' : ''}
-          ${computed.vatMissing.length ? '<br><span>Momssats saknas på en eller flera rader. Offerten kan inte skickas förrän momssatserna är valda.</span>' : ''}
-        </div>
-        <div data-quote-vat-warnings class="notice"${computed.vatWarnings?.length ? '' : ' hidden'}>${(computed.vatWarnings ?? []).map((warning) => `<p>${escapeHtml(`${warning.label}: vald momssats ${warning.selectedRate} % avviker från normal ${warning.normalRate} %. Kontrollera klassificeringen.`)}</p>`).join('')}</div>
-        <p class="price-note">Priserna följer samma regler som bokningssidan. Manuella prisjusteringar kräver Owner-behörighet och auditloggas.</p>
-      </section>
-
-      <section class="form-section">
         <div class="panel-heading"><div><p class="eyebrow">Text</p><h2>Introduktion och innehåll</h2></div></div>
         <div class="form-grid">
           <label class="field field-wide"><span>Personlig introduktion</span><textarea name="intro" rows="3" maxlength="4000" placeholder="Tack för ert trevliga samtal! Här kommer vårt förslag...">${escapeHtml(q.intro || '')}</textarea></label>
@@ -362,6 +354,19 @@ function renderQuoteForm(options) {
         </div>
         <p class="price-note">Enkel textredigering: rubriker och stycken skapas med blankrader, punktlistor med rader som börjar med "- ".</p>
       </section>
+        </div>
+        <aside class="quote-builder-side" aria-label="Prisöversikt">
+          <section class="form-section quote-price-panel">
+            <div class="panel-heading"><div><p class="eyebrow">Prisöversikt</p><h2>Beräknat belopp</h2></div>
+              <button class="btn btn-secondary btn-small" type="button" data-quote-price-preview>Uppdatera</button>
+            </div>
+            <p class="price-note quote-price-live-note">Uppdateras automatiskt när du ändrar datum, gästantal, tillval eller manuella rader. Samma beräkning används i sparad offert och PDF.</p>
+            <div data-quote-price-preview-result class="notice-banner">${overviewHtml}</div>
+            <div data-quote-vat-warnings class="notice"${computed.vatWarnings?.length ? '' : ' hidden'}>${(computed.vatWarnings ?? []).map((warning) => `<p>${escapeHtml(`${warning.label}: vald momssats ${warning.selectedRate} % avviker från normal ${warning.normalRate} %. Kontrollera klassificeringen.`)}</p>`).join('')}</div>
+            <p class="price-note">Priserna följer samma regler som bokningssidan. Manuella prisjusteringar kräver Owner-behörighet och auditloggas.</p>
+          </section>
+        </aside>
+      </div>
 
       <div class="form-actions">
         <button class="btn btn-primary" type="submit"${isOwner ? '' : ' disabled'}>${escapeHtml(buttonLabel)}</button>

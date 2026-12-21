@@ -387,7 +387,8 @@ function mergeQuoteInput(existing, input) {
 function buildStandardLines(quoteData) {
   const extraState = resolveExtraGuestState(quoteData);
   const vatFor = (id) => {
-    const entry = quoteData.standardVat?.[id];
+    const direct = quoteData.standardVat?.[id];
+    const entry = direct ?? (id === 'lodgingDiscount' ? quoteData.standardVat?.lodging : undefined);
     return {
       rate: normalizeVatRate(entry?.rate),
       included: entry?.included !== false
@@ -422,7 +423,8 @@ function buildStandardLines(quoteData) {
       vatIncluded: lodgingVat.included,
       showOnQuote: true,
       internalOnly: false,
-      included: false
+      included: false,
+      source: 'automatic'
     });
     if (pricing.discount && pricing.discountAmount > 0) {
       const discountVat = vatFor('lodgingDiscount');
@@ -433,14 +435,15 @@ function buildStandardLines(quoteData) {
         description: `${pricing.discount.percent} % rabatt på boendet`,
         quantity: 1,
         unitPrice: pricing.discountAmount,
-        discountPercent: 0,
-        discountAmount: 0,
+        discountPercent: pricing.discount.percent,
+        discountAmount: pricing.discountAmount,
         amount: pricing.discountAmount,
         vatRate: discountVat.rate,
         vatIncluded: discountVat.included,
         showOnQuote: true,
         internalOnly: false,
-        included: false
+        included: false,
+        source: 'automatic'
       });
     }
   }
@@ -474,7 +477,8 @@ function buildStandardLines(quoteData) {
       vatIncluded: lodgingVat.included,
       showOnQuote: true,
       internalOnly: false,
-      included: amount <= 0
+      included: amount <= 0,
+      source: 'automatic'
     });
   }
 
@@ -494,7 +498,8 @@ function buildStandardLines(quoteData) {
       vatIncluded: vat.included,
       showOnQuote: true,
       internalOnly: false,
-      included: false
+      included: false,
+      source: 'automatic'
     });
   }
   return { standard: pricing, lines };
@@ -503,7 +508,8 @@ function buildStandardLines(quoteData) {
 function computeQuote(quoteData) {
   const extraState = resolveExtraGuestState(quoteData);
   const { standard, lines: standardLines } = buildStandardLines(quoteData);
-  const manualLines = normalizeManualLines(quoteData.manualLines ?? []);
+  const manualLines = normalizeManualLines(quoteData.manualLines ?? [])
+    .map((line) => ({ ...line, source: 'manual' }));
   const lines = [...standardLines, ...manualLines];
   const visible = lines.filter((line) => !line.internalOnly && line.showOnQuote !== false);
   const internal = lines.filter((line) => line.internalOnly === true);
@@ -578,7 +584,8 @@ function computeQuote(quoteData) {
       vatRate: line.vatRate,
       vatIncluded: line.vatIncluded,
       included: line.included === true || (line.kind === 'free'),
-      signedAmount: round2(signedAmount(line))
+      signedAmount: round2(signedAmount(line)),
+      source: line.source === 'automatic' ? 'automatic' : 'manual'
     };
   });
   const vatRows = [...vatBuckets.values()]

@@ -793,9 +793,6 @@
       extraGuestUnitPrice: Number(formValue(form, 'extraGuestUnitPrice') || 0),
       extraGuestDiscountPercent: Number(formValue(form, 'extraGuestDiscountPercent') || 0),
       overnightGuests: Number(formValue(form, 'overnightGuests') || 0),
-      eventStart: formValue(form, 'eventStart'),
-      eventEnd: formValue(form, 'eventEnd'),
-      eventDates: formValue(form, 'eventDates'),
       stayDescription: formValue(form, 'stayDescription'),
       useStandardPricing: checked(form, 'useStandardPricing'),
       addons: {
@@ -1181,6 +1178,16 @@
     });
   });
 
+  const quotePreviewTimers = new WeakMap();
+  function scheduleQuotePreview(form, delay = 350) {
+    if (!form) return;
+    clearTimeout(quotePreviewTimers.get(form));
+    quotePreviewTimers.set(form, setTimeout(() => {
+      quotePreviewTimers.delete(form);
+      refreshQuotePreview(form);
+    }, delay));
+  }
+
   document.querySelectorAll('[data-quote-add-line]').forEach((button) => {
     button.addEventListener('click', () => {
       const form = button.closest('form');
@@ -1190,6 +1197,8 @@
       const row = template.content.firstElementChild.cloneNode(true);
       row.dataset.lineId = `manual-${Date.now().toString(36)}`;
       container.appendChild(row);
+      updateQuoteVatWarnings(form);
+      scheduleQuotePreview(form);
     });
   });
 
@@ -1197,8 +1206,29 @@
     const remove = event.target.closest('[data-quote-remove-line]');
     if (!remove) return;
     const row = remove.closest('[data-quote-line]');
-    if (row) row.remove();
+    if (row) {
+      const form = row.closest('form');
+      row.remove();
+      scheduleQuotePreview(form);
+    }
   });
+
+  function updateQuoteNights(form) {
+    const target = form.querySelector('[data-quote-nights], input[name="nights"]');
+    if (!target) return 0;
+    const arrival = formValue(form, 'arrival');
+    const departure = formValue(form, 'departure');
+    let nights = 0;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(arrival) && /^\d{4}-\d{2}-\d{2}$/.test(departure)) {
+      const start = Date.parse(`${arrival}T00:00:00Z`);
+      const end = Date.parse(`${departure}T00:00:00Z`);
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+        nights = Math.round((end - start) / 86400000);
+      }
+    }
+    target.value = nights > 0 ? String(nights) : '';
+    return nights;
+  }
 
   function updateQuoteGuestSummary(form) {
     const included = Number(form.dataset.includedGuests || 26);
@@ -1242,22 +1272,33 @@
   function updateQuoteWarnings(form, data) {
     const target = form.querySelector('[data-quote-price-preview-result]');
     if (target && data) {
-      target.textContent = '';
-      const summary = document.createElement('strong');
-      summary.textContent = `Totalt inkl. moms: ${Number(data.totalGross || 0).toLocaleString('sv-SE')} kr`;
-      const details = document.createElement('span');
-      details.textContent = ` Exkl. moms ${Number(data.totalNet || 0).toLocaleString('sv-SE')} kr · Moms ${Number(data.totalVat || 0).toLocaleString('sv-SE')} kr`;
-      target.append(summary, details);
-      if (data.preliminary) {
-        const preliminary = document.createElement('div');
-        preliminary.textContent = 'Preliminär beräkning – datum är inte fastställda.';
-        target.append(preliminary);
+      if (typeof data.overviewHtml === 'string' && data.overviewHtml) {
+        target.innerHTML = data.overviewHtml;
+      } else {
+        target.textContent = '';
+        const summary = document.createElement('strong');
+        summary.textContent = `Totalt inkl. moms: ${Number(data.totalGross || 0).toLocaleString('sv-SE')} kr`;
+        const details = document.createElement('span');
+        details.textContent = ` Exkl. moms ${Number(data.totalNet || 0).toLocaleString('sv-SE')} kr · Moms ${Number(data.totalVat || 0).toLocaleString('sv-SE')} kr`;
+        target.append(summary, details);
+        if (data.preliminary) {
+          const preliminary = document.createElement('div');
+          preliminary.textContent = 'Preliminär beräkning – datum är inte fastställda.';
+          target.append(preliminary);
+        }
+        if (Array.isArray(data.vatMissing) && data.vatMissing.length) {
+          const warning = document.createElement('div');
+          warning.textContent = 'Momssats saknas på en eller flera rader. Offerten kan inte skickas förrän momssatserna är valda.';
+          target.append(warning);
+        }
       }
-      if (Array.isArray(data.vatMissing) && data.vatMissing.length) {
-        const warning = document.createElement('div');
-        warning.textContent = 'Momssats saknas på en eller flera rader. Offerten kan inte skickas förrän momssatserna är valda.';
-        target.append(warning);
-      }
+    }
+    const guestTarget = form.querySelector('[data-quote-extra-guests-display]');
+    if (guestTarget && data && data.extraGuests !== undefined) {
+      guestTarget.textContent = '';
+      const strong = document.createElement('strong');
+      strong.textContent = String(data.extraGuests);
+      guestTarget.append(strong);
     }
     const vatWarningBox = form.querySelector('[data-quote-vat-warnings]');
     if (vatWarningBox) {
@@ -1306,26 +1347,24 @@
   });
 
   document.querySelectorAll('form[data-admin-form="quote"]').forEach((form) => {
+    updateQuoteNights(form);
     updateQuoteGuestSummary(form);
     updateQuoteVatWarnings(form);
-    let previewTimer = null;
-    const schedulePreview = () => {
-      clearTimeout(previewTimer);
-      previewTimer = setTimeout(() => refreshQuotePreview(form), 350);
-    };
+    const isGuestField = (target) => target.matches('[data-quote-guests], [data-quote-extra-guest-price], [data-quote-extra-guest-discount], input[name="guests"], input[name="extraGuestUnitPrice"], input[name="extraGuestDiscountPercent"]');
+    const isDateField = (target) => target.matches('input[name="arrival"], input[name="departure"]');
     form.addEventListener('input', (event) => {
       const target = event.target;
-      if (target.matches('[data-quote-guests], [data-quote-extra-guest-price], [data-quote-extra-guest-discount], input[name="guests"], input[name="extraGuestUnitPrice"], input[name="extraGuestDiscountPercent"]')) {
-        updateQuoteGuestSummary(form);
-        schedulePreview();
-      }
+      if (isDateField(target)) updateQuoteNights(form);
+      if (isGuestField(target)) updateQuoteGuestSummary(form);
+      if (target.matches('select[data-standard-vat-select], input[data-standard-vat-included]')) updateQuoteVatWarnings(form);
+      scheduleQuotePreview(form);
     });
     form.addEventListener('change', (event) => {
       const target = event.target;
-      if (target.matches('select[data-standard-vat-select], input[data-standard-vat-included], input[name="useStandardPricing"], select[name="property"], input[name="slutstad"], input[name="extrahus"], input[name="lakan"], input[name="ved"], input[name="tidigIncheckning"], input[name="senUtcheckning"]')) {
-        updateQuoteVatWarnings(form);
-        schedulePreview();
-      }
+      if (isDateField(target)) updateQuoteNights(form);
+      if (isGuestField(target)) updateQuoteGuestSummary(form);
+      if (target.matches('select[data-standard-vat-select], input[data-standard-vat-included]')) updateQuoteVatWarnings(form);
+      scheduleQuotePreview(form);
     });
   });
 

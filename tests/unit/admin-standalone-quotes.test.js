@@ -827,6 +827,11 @@ test('offertformuläret visar momsval för boende och fält för extragäster', 
     assert.doesNotMatch(page.body, /name="extraGuests"/);
     assert.doesNotMatch(page.body, /name="extraGuestsUnder16"/);
     assert.doesNotMatch(page.body, /över 16 år/i);
+    assert.doesNotMatch(page.body, /name="eventStart"/);
+    assert.doesNotMatch(page.body, /name="eventEnd"/);
+    assert.doesNotMatch(page.body, /name="eventDates"/);
+    assert.match(page.body, /name="nights"[^>]*readonly/);
+    assert.match(page.body, /data-quote-overview/);
 
     const preview = await request(port, '/api/admin/quotes/price-preview', {
       method: 'POST',
@@ -839,6 +844,9 @@ test('offertformuläret visar momsval för boende och fält för extragäster', 
     assert.equal(preview.status, 200);
     assert.equal(preview.json.totalGuests, 30);
     assert.ok(preview.json.rows.some((row) => row.id === 'extraGuests' && row.quantity === 14 && row.amount === 7000));
+    assert.match(preview.json.overviewHtml, /Extragäster/);
+    assert.equal(preview.json.validation.ok, true);
+    assert.equal(typeof preview.json.overviewHtml, 'string');
 
     const deviating = await request(port, '/api/admin/quotes/price-preview', {
       method: 'POST',
