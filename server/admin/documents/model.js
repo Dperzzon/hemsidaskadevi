@@ -323,7 +323,10 @@ function buildStandaloneQuoteModel(quoteData, computed, options = {}) {
   });
 
   const priceNotes = [];
-  if (priceRows.some((row) => row.vatRate === null)) {
+  if (computed.preliminary) {
+    priceNotes.push('Preliminär beräkning – datum är inte fastställda. Slutligt boendepris bekräftas när datum har valts.');
+  }
+  if (rows.some((row) => row.vatRate === null || row.vatRate === undefined)) {
     priceNotes.push('Momssats saknas på en eller flera rader. Offerten kan inte skickas förrän momssatserna är kontrollerade.');
   }
   if (computed.standard?.priceVersion) {
@@ -362,9 +365,13 @@ function buildStandaloneQuoteModel(quoteData, computed, options = {}) {
       arrivalText: data.arrivalText,
       departureText: data.departureText,
       nights: data.nights,
-      guests: data.guests,
+      guests: data.totalGuests,
+      guestsIncluded: data.guests,
+      extraGuests: data.extraGuests,
+      extraGuestUnitPrice: data.extraGuestUnitPrice,
       overnightGuests: data.overnightGuests,
-      hasDates
+      hasDates,
+      preliminary: Boolean(data.preliminary)
     },
     intro: cleanText(data.intro, 4000),
     description: cleanText(data.description, 8000),

@@ -70,6 +70,12 @@ function compactComputed(computed) {
     standard: computed.standard
       ? { priceVersion: computed.standard.priceVersion ?? '', total: computed.standard.total }
       : null,
+    vatWarnings: computed.vatWarnings ?? [],
+    capacityWarnings: computed.capacityWarnings ?? [],
+    extraGuestPriceWarning: computed.extraGuestPriceWarning ?? '',
+    preliminary: computed.preliminary === true,
+    totalGuests: computed.totalGuests ?? 0,
+    property: computed.property ?? 'MAIN_HOUSE',
     hasCustomPricing: computed.hasCustomPricing,
     convertible: computed.convertible,
     conversionBlockReason: computed.conversionBlockReason

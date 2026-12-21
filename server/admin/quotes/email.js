@@ -81,7 +81,11 @@ function buildQuoteEmail({ quoteData, computed, terms, termsVersion, subject, me
   } else {
     stayRows.push(['Datum', 'Ej fastställt']);
   }
-  if (data.guests) stayRows.push(['Antal gäster', String(data.guests)]);
+  if (data.totalGuests || data.guests) stayRows.push(['Antal gäster', String(data.totalGuests || data.guests || 0)]);
+  if (data.extraGuests) {
+    stayRows.push(['Varav extragäster', String(data.extraGuests)]);
+    stayRows.push(['Gäster i grundpriset', String(data.guests || 0)]);
+  }
   if (data.overnightGuests) stayRows.push(['Övernattande gäster', String(data.overnightGuests)]);
   if (data.eventDates) stayRows.push(['Arrangemangsdatum', data.eventDates]);
   if (data.eventStartText) stayRows.push(['Arrangemang från', data.eventStartText]);

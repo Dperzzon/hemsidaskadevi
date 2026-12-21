@@ -919,6 +919,12 @@ async function handleApi(req, res, url, context) {
       totalVat: computed.totals.totalVat,
       totalGross: computed.totals.totalGross,
       vatMissing: computed.vatMissing,
+      vatWarnings: computed.vatWarnings,
+      capacityWarnings: computed.capacityWarnings,
+      extraGuestPriceWarning: computed.extraGuestPriceWarning,
+      preliminary: computed.preliminary,
+      totalGuests: computed.totalGuests,
+      property: computed.property,
       rows: computed.rows.map((row) => ({
         id: row.id,
         label: row.label,

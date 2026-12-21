@@ -4,12 +4,41 @@
 // modellen och tjänsten skapar aldrig bokningar, kalenderrader, betalningar
 // eller Stripe-sessioner.
 
-const { quote } = require('../../booking/pricing');
+const { quote, CONFIG } = require('../../booking/pricing');
 const { EMAIL_PATTERN } = require('../../booking/outbox');
 const { formatDateKey, formatMoney, todayKey } = require('../domain');
 
-const QUOTE_TEMPLATE_VERSION = 'quote-pdf-v1';
+const QUOTE_TEMPLATE_VERSION = 'quote-pdf-v2';
 const QUOTE_VALID_DAYS = 30;
+
+// Samma kapacitetsgräns som det publika bokningsflödet (1–24 gäster i herrgården).
+const MAX_MAIN_HOUSE_GUESTS = 24;
+
+// Normal momssats per ordinarie rad enligt svensk mervärdesskatt:
+// logi 12 % (Skatteverket, hotell- och logiverksamhet) och övriga
+// standardtjänster 25 %. Värdet används endast för varning när Owner väljer
+// en annan sats – det låser aldrig vald momssats och ändrar aldrig priset.
+const NORMAL_VAT_RATES = Object.freeze({
+  lodging: 12,
+  lodgingDiscount: 12,
+  extraGuests: 12,
+  extrahus: 25,
+  slutstad: 25,
+  lakan: 25,
+  ved: 25,
+  tidigIncheckning: 25,
+  senUtcheckning: 25
+});
+
+const STANDARD_VAT_LINES = Object.freeze([
+  { id: 'lodging', label: 'Boende / övernattning', normalRate: 12 },
+  { id: 'extrahus', label: 'Extrahus', normalRate: 25 },
+  { id: 'slutstad', label: 'Slutstädning', normalRate: 25 },
+  { id: 'lakan', label: 'Lakan och handdukar', normalRate: 25 },
+  { id: 'ved', label: 'Ved', normalRate: 25 },
+  { id: 'tidigIncheckning', label: 'Tidig incheckning', normalRate: 25 },
+  { id: 'senUtcheckning', label: 'Sen utcheckning', normalRate: 25 }
+]);
 
 const QUOTE_STATUSES = Object.freeze([
   { code: 'DRAFT', label: 'Utkast' },
@@ -216,8 +245,16 @@ function normalizeQuoteInput(input = {}, options = {}) {
     });
   }
   const nights = nightsBetween(arrival, departure);
+  const property = source.property === 'OTHER' ? 'OTHER' : 'MAIN_HOUSE';
   const guests = intOrZero(source.guests);
-  const overnightGuests = Math.min(guests, intOrZero(source.overnightGuests));
+  const extraGuests = Math.max(0, intOrZero(source.extraGuests));
+  const totalGuests = guests + extraGuests;
+  const overnightGuests = Math.min(totalGuests, intOrZero(source.overnightGuests));
+  const configuredExtraGuestPrice = Number(CONFIG.extraGuests?.pricePerGuest);
+  const extraGuestUnitPrice = source.extraGuestUnitPrice !== undefined && source.extraGuestUnitPrice !== null && source.extraGuestUnitPrice !== ''
+    ? nonNegative(source.extraGuestUnitPrice, 0)
+    : (Number.isFinite(configuredExtraGuestPrice) ? Math.max(0, configuredExtraGuestPrice) : 0);
+  const extraGuestDiscountPercent = Math.min(100, nonNegative(source.extraGuestDiscountPercent, 0));
   let eventStart = isDateKey(source.eventStart) ? source.eventStart : '';
   let eventEnd = isDateKey(source.eventEnd) ? source.eventEnd : '';
   if (!eventStart || !eventEnd) {
@@ -250,10 +287,14 @@ function normalizeQuoteInput(input = {}, options = {}) {
     validUntil,
     customer,
     internalNote: cleanText(source.internalNote, 4000),
+    property,
     arrival,
     departure,
     nights,
     guests,
+    extraGuests,
+    extraGuestUnitPrice,
+    extraGuestDiscountPercent,
     overnightGuests,
     eventStart,
     eventEnd,
@@ -294,16 +335,6 @@ function mergeQuoteInput(existing, input) {
 }
 
 function buildStandardLines(quoteData) {
-  if (!quoteData.useStandardPricing || !quoteData.arrival || !quoteData.departure) {
-    return { standard: null, lines: [] };
-  }
-  const pricing = quote({
-    arrival: quoteData.arrival,
-    departure: quoteData.departure,
-    addons: quoteData.addons,
-    guests: quoteData.guests
-  });
-  if (pricing.incomplete) return { standard: null, lines: [] };
   const vatFor = (id) => {
     const entry = quoteData.standardVat?.[id];
     return {
@@ -312,43 +343,92 @@ function buildStandardLines(quoteData) {
     };
   };
   const lines = [];
-  const lodgingVat = vatFor('lodging');
-  lines.push({
-    id: 'lodging',
-    kind: 'lodging',
-    label: `Boende (${pricing.nights} ${pricing.nights === 1 ? 'natt' : 'nätter'})`,
-    description: '',
-    quantity: 1,
-    unitPrice: pricing.lodgingBase,
-    discountPercent: 0,
-    discountAmount: 0,
-    amount: pricing.lodgingBase,
-    vatRate: lodgingVat.rate,
-    vatIncluded: lodgingVat.included,
-    showOnQuote: true,
-    internalOnly: false,
-    included: false
-  });
-  if (pricing.discount && pricing.discountAmount > 0) {
-    const discountVat = vatFor('lodgingDiscount');
+  let pricing = null;
+
+  if (quoteData.useStandardPricing && quoteData.arrival && quoteData.departure) {
+    const totalGuests = Math.max(0, Number(quoteData.guests) || 0) + Math.max(0, Number(quoteData.extraGuests) || 0);
+    const result = quote({
+      arrival: quoteData.arrival,
+      departure: quoteData.departure,
+      addons: quoteData.addons,
+      guests: totalGuests
+    });
+    if (!result.incomplete) pricing = result;
+  }
+
+  if (pricing) {
+    const lodgingVat = vatFor('lodging');
     lines.push({
-      id: 'lodgingDiscount',
-      kind: 'discount',
-      label: pricing.discount.label || 'Rabatt',
-      description: `${pricing.discount.percent} % rabatt på boendet`,
+      id: 'lodging',
+      kind: 'lodging',
+      label: `Boende (${pricing.nights} ${pricing.nights === 1 ? 'natt' : 'nätter'})`,
+      description: '',
       quantity: 1,
-      unitPrice: pricing.discountAmount,
+      unitPrice: pricing.lodgingBase,
       discountPercent: 0,
       discountAmount: 0,
-      amount: pricing.discountAmount,
-      vatRate: discountVat.rate,
-      vatIncluded: discountVat.included,
+      amount: pricing.lodgingBase,
+      vatRate: lodgingVat.rate,
+      vatIncluded: lodgingVat.included,
+      showOnQuote: true,
+      internalOnly: false,
+      included: false
+    });
+    if (pricing.discount && pricing.discountAmount > 0) {
+      const discountVat = vatFor('lodgingDiscount');
+      lines.push({
+        id: 'lodgingDiscount',
+        kind: 'discount',
+        label: pricing.discount.label || 'Rabatt',
+        description: `${pricing.discount.percent} % rabatt på boendet`,
+        quantity: 1,
+        unitPrice: pricing.discountAmount,
+        discountPercent: 0,
+        discountAmount: 0,
+        amount: pricing.discountAmount,
+        vatRate: discountVat.rate,
+        vatIncluded: discountVat.included,
+        showOnQuote: true,
+        internalOnly: false,
+        included: false
+      });
+    }
+  }
+
+  // Extragäster prissätts enligt samma logi-momssats som boendet. Raden
+  // läggs till även utan fastställda datum så att formuläret kan visa en
+  // preliminär beräkning.
+  const extraGuestCount = Math.max(0, Number(quoteData.extraGuests) || 0);
+  if (
+    quoteData.useStandardPricing &&
+    quoteData.property !== 'OTHER' &&
+    extraGuestCount > 0
+  ) {
+    const lodgingVat = vatFor('lodging');
+    const unitPrice = Math.max(0, Number(quoteData.extraGuestUnitPrice) || 0);
+    const discountPercent = Math.min(100, Math.max(0, Number(quoteData.extraGuestDiscountPercent) || 0));
+    const base = round2(extraGuestCount * unitPrice);
+    const discountAmount = round2(base * (discountPercent / 100));
+    const guestsIncluded = Math.max(0, Number(quoteData.guests) || 0);
+    lines.push({
+      id: 'extraGuests',
+      kind: 'extraGuest',
+      label: `Extragäster (${extraGuestCount} st)`,
+      description: `Utöver ${guestsIncluded} gäster som ingår i grundpriset`,
+      quantity: extraGuestCount,
+      unitPrice,
+      discountPercent,
+      discountAmount,
+      amount: round2(Math.max(0, base - discountAmount)),
+      vatRate: lodgingVat.rate,
+      vatIncluded: lodgingVat.included,
       showOnQuote: true,
       internalOnly: false,
       included: false
     });
   }
-  for (const line of pricing.addonLines ?? []) {
+
+  for (const line of pricing?.addonLines ?? []) {
     const vat = vatFor(line.id);
     lines.push({
       id: line.id,
@@ -376,6 +456,7 @@ function computeQuote(quoteData) {
   const lines = [...standardLines, ...manualLines];
   const visible = lines.filter((line) => !line.internalOnly && line.showOnQuote !== false);
   const internal = lines.filter((line) => line.internalOnly === true);
+  const totalGuests = Math.max(0, Number(quoteData.guests) || 0) + Math.max(0, Number(quoteData.extraGuests) || 0);
 
   const signedAmount = (line) => (
     line.kind === 'discount' ? -Math.abs(numberOrZero(line.amount)) : numberOrZero(line.amount)
@@ -386,53 +467,69 @@ function computeQuote(quoteData) {
   let totalGross = 0;
   const vatBuckets = new Map();
   const vatMissing = [];
+  const vatWarnings = [];
+  const rowVat = new Map();
   for (const line of visible) {
-    const amount = signedAmount(line);
+    const amount = round2(signedAmount(line));
+    let net = amount;
+    let vat = 0;
+    let gross = amount;
     if (line.vatRate === null || line.vatRate === undefined) {
       vatMissing.push(line.id);
-      totalNet += amount;
-      totalGross += amount;
-      continue;
-    }
-    const rate = Number(line.vatRate);
-    let net;
-    let vat;
-    let gross;
-    if (line.vatIncluded) {
-      gross = amount;
-      net = rate === 0 ? gross : gross / (1 + rate / 100);
-      vat = gross - net;
     } else {
-      net = amount;
-      vat = net * (rate / 100);
-      gross = net + vat;
+      const rate = Number(line.vatRate);
+      if (line.vatIncluded) {
+        gross = amount;
+        net = rate === 0 ? gross : round2(gross / (1 + rate / 100));
+        vat = round2(gross - net);
+      } else {
+        net = amount;
+        vat = round2(net * (rate / 100));
+        gross = round2(net + vat);
+      }
+      if (!vatBuckets.has(rate)) vatBuckets.set(rate, { rate, net: 0, vat: 0, gross: 0 });
+      const bucket = vatBuckets.get(rate);
+      bucket.net = round2(bucket.net + net);
+      bucket.vat = round2(bucket.vat + vat);
+      bucket.gross = round2(bucket.gross + gross);
+      const normalRate = NORMAL_VAT_RATES[line.id];
+      if (normalRate !== undefined && rate !== normalRate) {
+        vatWarnings.push({
+          lineId: line.id,
+          label: line.label,
+          selectedRate: rate,
+          normalRate
+        });
+      }
     }
-    totalNet += net;
-    totalVat += vat;
-    totalGross += gross;
-    if (!vatBuckets.has(rate)) vatBuckets.set(rate, { rate, net: 0, vat: 0, gross: 0 });
-    const bucket = vatBuckets.get(rate);
-    bucket.net += net;
-    bucket.vat += vat;
-    bucket.gross += gross;
+    rowVat.set(line.id, { net, vat, gross });
+    totalNet = round2(totalNet + net);
+    totalVat = round2(totalVat + vat);
+    totalGross = round2(totalGross + gross);
   }
 
   const internalTotal = internal.reduce((sum, line) => sum + signedAmount(line), 0);
-  const rows = visible.map((line) => ({
-    id: line.id,
-    kind: line.kind,
-    label: line.label,
-    description: line.description,
-    quantity: line.quantity,
-    unitPrice: line.unitPrice,
-    discountPercent: line.discountPercent,
-    discountAmount: line.discountAmount,
-    amount: signedAmount(line),
-    vatRate: line.vatRate,
-    vatIncluded: line.vatIncluded,
-    included: line.included === true || (line.kind === 'free'),
-    signedAmount: signedAmount(line)
-  }));
+  const rows = visible.map((line) => {
+    const amounts = rowVat.get(line.id) ?? { net: 0, vat: 0, gross: 0 };
+    return {
+      id: line.id,
+      kind: line.kind,
+      label: line.label,
+      description: line.description,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      discountPercent: line.discountPercent,
+      discountAmount: line.discountAmount,
+      amount: round2(signedAmount(line)),
+      netAmount: amounts.net,
+      vatAmount: amounts.vat,
+      grossAmount: amounts.gross,
+      vatRate: line.vatRate,
+      vatIncluded: line.vatIncluded,
+      included: line.included === true || (line.kind === 'free'),
+      signedAmount: round2(signedAmount(line))
+    };
+  });
   const vatRows = [...vatBuckets.values()]
     .map((bucket) => ({
       rate: bucket.rate,
@@ -450,14 +547,35 @@ function computeQuote(quoteData) {
     vatMissing
   };
 
+  const capacityWarnings = [];
+  if (totalGuests > MAX_MAIN_HOUSE_GUESTS) {
+    capacityWarnings.push(`Kapacitetsvarning: ${totalGuests} gäster överstiger den publika bokningsgränsen på ${MAX_MAIN_HOUSE_GUESTS} gäster i herrgården. Kontrollera kapaciteten manuellt.`);
+  }
+  const extraGuestCount = Math.max(0, Number(quoteData.extraGuests) || 0);
+  if (extraGuestCount > 0 && quoteData.property === 'OTHER') {
+    capacityWarnings.push('Extragäster räknas endast automatiskt för Stora huset / Herrgården. Lägg till eventuella extra gäster som manuella rader.');
+  }
+  if (extraGuestCount > 0 && !quoteData.useStandardPricing) {
+    capacityWarnings.push('Extragäster debiteras endast automatiskt när ordinarie boendeberäkning är vald. Justera manuella rader vid behov.');
+  }
+  const extraGuestPriceWarning = extraGuestCount > 0 && quoteData.useStandardPricing && quoteData.property !== 'OTHER' &&
+    Math.max(0, Number(quoteData.extraGuestUnitPrice) || 0) <= 0
+    ? 'Pris per extragäst är 0 kr eller saknas i prislistan. Ange pris manuellt eller kontrollera att extragäster ska ingå utan extra kostnad.'
+    : '';
+  const preliminary = Boolean(
+    quoteData.useStandardPricing && (!quoteData.arrival || !quoteData.departure)
+  );
+
   const standardTotal = standard ? numberOrZero(standard.total) : 0;
   const nonInternalManual = manualLines.filter((line) => line.internalOnly !== true && line.showOnQuote !== false);
-  const hasCustomPricing = !standard || nonInternalManual.length > 0;
+  const hasCustomPricing = !standard || nonInternalManual.length > 0 || extraGuestCount > 0 || quoteData.property === 'OTHER';
   const convertible = Boolean(
     quoteData.arrival &&
     quoteData.departure &&
     quoteData.guests > 0 &&
     standard &&
+    quoteData.property !== 'OTHER' &&
+    extraGuestCount === 0 &&
     nonInternalManual.length === 0 &&
     Math.abs(totals.totalGross - standardTotal) < 0.5
   );
@@ -466,7 +584,9 @@ function computeQuote(quoteData) {
     conversionBlockReason = 'Offerten saknar fastställda datum. Ange datum innan en bokning kan skapas.';
   } else if (!quoteData.guests) {
     conversionBlockReason = 'Offerten saknar antal gäster.';
-  } else if (!standard || nonInternalManual.length > 0) {
+  } else if (extraGuestCount > 0) {
+    conversionBlockReason = 'Offerten innehåller extragäster med särskild prissättning som inte kan översättas automatiskt till ordinarie bokningspris. Hantera bokningen manuellt.';
+  } else if (quoteData.property === 'OTHER' || !standard || nonInternalManual.length > 0) {
     conversionBlockReason = 'Offerten innehåller manuella paketpriser eller specialtjänster som inte kan översättas automatiskt till ordinarie bokningspris. Hantera bokningen manuellt.';
   } else if (Math.abs(totals.totalGross - standardTotal) >= 0.5) {
     conversionBlockReason = 'Offertens totalbelopp skiljer sig från ordinarie bokningsberäkning. Hantera bokningen manuellt.';
@@ -483,6 +603,12 @@ function computeQuote(quoteData) {
     vatRows,
     totals,
     vatMissing,
+    vatWarnings,
+    capacityWarnings,
+    extraGuestPriceWarning,
+    preliminary,
+    totalGuests,
+    property: quoteData.property === 'OTHER' ? 'OTHER' : 'MAIN_HOUSE',
     hasCustomPricing,
     convertible,
     conversionBlockReason
@@ -571,8 +697,17 @@ function quoteDocumentData(quoteData, computed) {
     arrivalText: formatQuoteDate(quoteData.arrival, 'Ej fastställt'),
     departureText: formatQuoteDate(quoteData.departure, 'Ej fastställt'),
     nights: quoteData.nights,
+    property: quoteData.property === 'OTHER' ? 'OTHER' : 'MAIN_HOUSE',
     guests: quoteData.guests,
+    extraGuests: Math.max(0, Number(quoteData.extraGuests) || 0),
+    totalGuests: Math.max(0, Number(quoteData.guests) || 0) + Math.max(0, Number(quoteData.extraGuests) || 0),
+    extraGuestUnitPrice: Math.max(0, Number(quoteData.extraGuestUnitPrice) || 0),
+    extraGuestDiscountPercent: Math.max(0, Number(quoteData.extraGuestDiscountPercent) || 0),
     overnightGuests: quoteData.overnightGuests,
+    preliminary: Boolean(computed.preliminary),
+    vatWarnings: computed.vatWarnings ?? [],
+    capacityWarnings: computed.capacityWarnings ?? [],
+    extraGuestPriceWarning: computed.extraGuestPriceWarning ?? '',
     eventStart: quoteData.eventStart,
     eventEnd: quoteData.eventEnd,
     eventStartText: formatQuoteDate(quoteData.eventStart, ''),
@@ -601,6 +736,9 @@ module.exports = {
   MANUAL_LINE_KINDS,
   QUOTE_TEMPLATE_VERSION,
   QUOTE_VALID_DAYS,
+  MAX_MAIN_HOUSE_GUESTS,
+  NORMAL_VAT_RATES,
+  STANDARD_VAT_LINES,
   QuoteError,
   STATUS_LABEL,
   cleanText,

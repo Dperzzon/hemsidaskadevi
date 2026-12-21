@@ -807,6 +807,48 @@ test('Table-adaptern lagrar offerter, versionssnapshots och unika offertnummer',
   assert.equal(all[0].quoteNumber, 'OFF-2026-001');
 });
 
+test('offertformuläret visar momsval för boende och fält för extragäster', async () => {
+  const { listener } = quoteServer();
+  const server = await listen(listener);
+  try {
+    const port = server.address().port;
+    const csrf = await ownerSession(port);
+    const page = await request(port, '/admin/quotes/new');
+    assert.equal(page.status, 200);
+    assert.match(page.body, /name="standardVat_lodging"/);
+    assert.match(page.body, /name="extraGuests"/);
+    assert.match(page.body, /name="extraGuestUnitPrice"/);
+    assert.match(page.body, /name="extraGuestDiscountPercent"/);
+    assert.match(page.body, /name="property"/);
+    assert.match(page.body, /Stora huset \/ Herrgården/);
+
+    const preview = await request(port, '/api/admin/quotes/price-preview', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: standardQuoteBody({
+        guests: 4,
+        extraGuests: 2,
+        extraGuestUnitPrice: 500
+      })
+    });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.json.totalGuests, 6);
+    assert.ok(preview.json.rows.some((row) => row.id === 'extraGuests' && row.amount === 1000));
+
+    const deviating = await request(port, '/api/admin/quotes/price-preview', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: standardQuoteBody({
+        standardVat: { ...standardQuoteBody().standardVat, lodging: { rate: 25, included: true } }
+      })
+    });
+    assert.equal(deviating.status, 200);
+    assert.ok(deviating.json.vatWarnings.some((warning) => warning.lineId === 'lodging' && warning.normalRate === 12));
+  } finally {
+    close(server);
+  }
+});
+
 test('offertmejl bifogar samma PDF som nedladdning, med rätt filnamn och typ', async () => {
   const attachments = createDemoAttachmentStore();
   const { listener, repository } = quoteServer({ attachments });

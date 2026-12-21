@@ -8,6 +8,8 @@ const {
   QUOTE_CATEGORIES,
   VAT_RATES,
   MANUAL_LINE_KINDS,
+  STANDARD_VAT_LINES,
+  MAX_MAIN_HOUSE_GUESTS,
   statusLabel,
   categoryLabel,
   formatQuoteDate
@@ -180,25 +182,28 @@ function lineRowHtml(line = {}, index = 0) {
 }
 
 function standardVatHtml(quote, computed) {
-  if (!computed.standardLines.length) {
-    return '<p class="muted">Ange ankomst- och avresedatum samt välj ordinarie prissättning för att beräkna rader. Spara utkastet så visas momssatsval för de ordinarie raderna.</p>';
-  }
   return `<div class="table-wrap"><table class="data-table">
-    <thead><tr><th>Ordinarie rad</th><th>Antal</th><th>À-pris</th><th>Summa</th><th>Moms</th></tr></thead>
-    <tbody>${computed.standardLines.map((line) => {
+    <thead><tr><th>Ordinarie rad</th><th>Beräknat belopp</th><th>Moms</th><th>Normal moms</th></tr></thead>
+    <tbody>${STANDARD_VAT_LINES.map((line) => {
       const entry = quote.standardVat?.[line.id] ?? {};
-      return `<tr>
+      const selectedRate = entry.rate === null || entry.rate === undefined ? '' : String(entry.rate);
+      const lineValue = computed.standardLines.find((item) => item.id === line.id);
+      const mismatch = selectedRate !== '' && Number(selectedRate) !== line.normalRate;
+      return `<tr data-standard-vat-row data-vat-line="${escapeHtml(line.id)}" data-normal-rate="${line.normalRate}">
         <td data-label="Rad">${escapeHtml(line.label)}</td>
-        <td data-label="Antal">${escapeHtml(String(line.quantity))}</td>
-        <td data-label="À-pris">${escapeHtml(formatMoney(line.unitPrice))}</td>
-        <td data-label="Summa">${escapeHtml(formatMoney(line.amount))}</td>
+        <td data-label="Beräknat belopp">${lineValue
+          ? `${escapeHtml(formatMoney(lineValue.amount))} <span class="cell-sub">${escapeHtml(lineValue.vatRate === null ? 'moms saknas' : `${lineValue.vatRate} % ${lineValue.vatIncluded ? 'inkl.' : 'exkl.'}`)}</span>`
+          : '<span class="muted">Beräknas när datum och val är ifyllda</span>'}</td>
         <td data-label="Moms">
-          <select name="standardVat_${escapeHtml(line.id)}">${vatOptions(entry.rate ?? '', true)}</select>
-          <label class="check-row"><input type="checkbox" name="standardVatIncluded_${escapeHtml(line.id)}"${entry.included !== false ? ' checked' : ''}> <span>Inkl.</span></label>
+          <select name="standardVat_${escapeHtml(line.id)}" data-standard-vat-select>${vatOptions(selectedRate, true)}</select>
+          <label class="check-row"><input type="checkbox" name="standardVatIncluded_${escapeHtml(line.id)}" data-standard-vat-included${entry.included !== false ? ' checked' : ''}> <span>Pris inkl. moms</span></label>
+          <p class="price-note" data-vat-warning="${escapeHtml(line.id)}"${mismatch ? '' : ' hidden'}>${mismatch ? `Avviker från normal momssats för denna tjänst (${line.normalRate} %). Kontrollera klassificeringen.` : ''}</p>
         </td>
+        <td data-label="Normal moms">${line.normalRate} %</td>
       </tr>`;
     }).join('')}</tbody>
-  </table></div>`;
+  </table></div>
+  <p class="price-note">Normal momssats: logi 12 % och övriga standardtjänster 25 % enligt svensk mervärdesskatt. Välj och kontrollera alltid momssats per rad. Ändrad momssats påverkar inte totalbeloppet när priset är inklusive moms – endast fördelningen mellan netto och moms ändras.</p>`;
 }
 
 function renderQuoteForm(options) {
@@ -251,14 +256,34 @@ function renderQuoteForm(options) {
           <label class="field"><span>Ankomstdatum</span><input type="date" name="arrival" value="${escapeHtml(q.arrival || '')}"></label>
           <label class="field"><span>Avresedatum</span><input type="date" name="departure" value="${escapeHtml(q.departure || '')}"></label>
           <label class="field"><span>Antal nätter</span><input type="number" name="nights" min="0" value="${escapeHtml(String(q.nights ?? ''))}" readonly></label>
-          <label class="field"><span>Antal gäster</span><input type="number" name="guests" min="0" max="500" value="${escapeHtml(String(q.guests ?? 0))}"></label>
-          <label class="field"><span>Övernattande gäster</span><input type="number" name="overnightGuests" min="0" max="500" value="${escapeHtml(String(q.overnightGuests ?? 0))}"></label>
           <label class="field"><span>Arrangemang från</span><input type="date" name="eventStart" value="${escapeHtml(q.eventStart || '')}"></label>
           <label class="field"><span>Arrangemang till</span><input type="date" name="eventEnd" value="${escapeHtml(q.eventEnd || '')}"></label>
           <label class="field"><span>Arrangemangsdatum (fritext)</span><input type="text" name="eventDates" maxlength="200" value="${escapeHtml(q.eventDates || '')}"></label>
           <label class="field field-wide"><span>Beskrivning av upplägget</span><textarea name="stayDescription" rows="3" maxlength="4000">${escapeHtml(q.stayDescription || '')}</textarea></label>
         </div>
         <p class="price-note">Det går att spara en offert utan fastställda datum. Tillgängligheten kan förändras fram till faktisk bokningsbekräftelse.</p>
+      </section>
+
+      <section class="form-section">
+        <div class="panel-heading"><div><p class="eyebrow">Boende</p><h2>Stora huset / Herrgården</h2></div></div>
+        <div class="form-grid">
+          <label class="field"><span>Boendeobjekt</span>
+            <select name="property">
+              ${option('MAIN_HOUSE', 'Stora huset / Herrgården', q.property || 'MAIN_HOUSE')}
+              ${option('OTHER', 'Annat / specialarrangemang', q.property || 'MAIN_HOUSE')}
+            </select>
+          </label>
+          <label class="field"><span>Antal gäster som ingår i grundpriset</span><input type="number" name="guests" min="0" max="500" value="${escapeHtml(String(q.guests ?? 0))}" data-quote-guests></label>
+          <label class="field"><span>Extragäster</span><input type="number" name="extraGuests" min="0" max="500" value="${escapeHtml(String(q.extraGuests ?? 0))}" data-quote-extra-guests></label>
+          <label class="field"><span>Pris per extragäst (kr)</span><input type="number" name="extraGuestUnitPrice" min="0" step="1" value="${escapeHtml(String(q.extraGuestUnitPrice ?? 0))}" data-quote-extra-guest-price></label>
+          <label class="field"><span>Rabatt på extragäster (%)</span><input type="number" name="extraGuestDiscountPercent" min="0" max="100" step="0.01" value="${escapeHtml(String(q.extraGuestDiscountPercent ?? 0))}" data-quote-extra-guest-discount></label>
+          <label class="field"><span>Övernattande gäster (totalt)</span><input type="number" name="overnightGuests" min="0" max="500" value="${escapeHtml(String(q.overnightGuests ?? 0))}"></label>
+          <div class="field"><span>Totalt antal gäster</span><p data-quote-total-guests><strong>${escapeHtml(String((q.guests ?? 0) + (q.extraGuests ?? 0)))}</strong> (varav ${escapeHtml(String(q.extraGuests ?? 0))} extragäster)</p></div>
+        </div>
+        <p class="price-note">Extragäster debiteras enligt priset per extragäst ovan och får samma momssats som boendet. Priset kan alltid justeras per offert utan att den globala prislistan ändras.</p>
+        <div data-quote-capacity-warning class="notice"${computed.capacityWarnings?.length ? '' : ' hidden'}>${computed.capacityWarnings?.length ? escapeHtml(computed.capacityWarnings.join(' ')) : ''}</div>
+        ${computed.extraGuestPriceWarning ? `<p class="notice" data-quote-extra-price-warning>${escapeHtml(computed.extraGuestPriceWarning)}</p>` : '<p class="notice" data-quote-extra-price-warning hidden></p>'}
+        <p class="price-note">Max antal gäster i herrgården enligt den publika bokningsregeln är ${MAX_MAIN_HOUSE_GUESTS}. Kapacitetsvarning visas om gränsen överskrids.</p>
       </section>
 
       <section class="form-section">
@@ -297,8 +322,10 @@ function renderQuoteForm(options) {
         <div data-quote-price-preview-result class="notice-banner">
           <strong>Totalt inkl. moms: ${escapeHtml(formatMoney(computed.totals.totalGross))}</strong>
           <span>Exkl. moms ${escapeHtml(formatMoney(computed.totals.totalNet))} · Moms ${escapeHtml(formatMoney(computed.totals.totalVat))}</span>
+          ${computed.preliminary ? '<br><span>Preliminär beräkning – datum är inte fastställda.</span>' : ''}
           ${computed.vatMissing.length ? '<br><span>Momssats saknas på en eller flera rader. Offerten kan inte skickas förrän momssatserna är valda.</span>' : ''}
         </div>
+        <div data-quote-vat-warnings class="notice"${computed.vatWarnings?.length ? '' : ' hidden'}>${(computed.vatWarnings ?? []).map((warning) => `<p>${escapeHtml(`${warning.label}: vald momssats ${warning.selectedRate} % avviker från normal ${warning.normalRate} %. Kontrollera klassificeringen.`)}</p>`).join('')}</div>
         <p class="price-note">Priserna följer samma regler som bokningssidan. Manuella prisjusteringar kräver Owner-behörighet och auditloggas.</p>
       </section>
 
@@ -444,7 +471,10 @@ function renderQuoteDetail(options) {
         <div><span class="cell-sub">Ankomst</span><p>${q.arrival ? escapeHtml(formatQuoteDate(q.arrival)) : 'Ej fastställt'}</p></div>
         <div><span class="cell-sub">Avresa</span><p>${q.departure ? escapeHtml(formatQuoteDate(q.departure)) : 'Ej fastställt'}</p></div>
         <div><span class="cell-sub">Nätter</span><p>${escapeHtml(String(q.nights || 0))}</p></div>
-        <div><span class="cell-sub">Gäster</span><p>${escapeHtml(String(q.guests || 0))}</p></div>
+        <div><span class="cell-sub">Boendeobjekt</span><p>${q.property === 'OTHER' ? 'Annat / specialarrangemang' : 'Stora huset / Herrgården'}</p></div>
+        <div><span class="cell-sub">Gäster som ingår i grundpriset</span><p>${escapeHtml(String(q.guests || 0))}</p></div>
+        <div><span class="cell-sub">Extragäster</span><p>${escapeHtml(String(q.extraGuests || 0))}${Number(q.extraGuests) > 0 ? ` (${escapeHtml(formatMoney(q.extraGuestUnitPrice || 0))} per gäst${Number(q.extraGuestDiscountPercent) ? `, ${escapeHtml(String(q.extraGuestDiscountPercent))} % rabatt` : ''})` : ''}</p></div>
+        <div><span class="cell-sub">Totalt antal gäster</span><p>${escapeHtml(String((q.guests || 0) + (q.extraGuests || 0)))}</p></div>
         <div><span class="cell-sub">Övernattande gäster</span><p>${escapeHtml(String(q.overnightGuests || 0))}</p></div>
         <div><span class="cell-sub">Arrangemangsdatum</span><p>${escapeHtml(q.eventDates || '—')}${q.eventStart ? ` (${escapeHtml(q.eventStart)} – ${escapeHtml(q.eventEnd || '')})` : ''}</p></div>
         <div class="field-wide"><span class="cell-sub">Beskrivning av upplägget</span><p>${escapeHtml(q.stayDescription || '—')}</p></div>
@@ -460,6 +490,10 @@ function renderQuoteDetail(options) {
       <p class="price-note">Summa exkl. moms: <strong>${escapeHtml(formatMoney(computed.totals.totalNet))}</strong> · Moms: <strong>${escapeHtml(formatMoney(computed.totals.totalVat))}</strong> · Total inkl. moms: <strong>${escapeHtml(formatMoney(computed.totals.totalGross))}</strong></p>
       ${computed.totals.internalTotal ? `<p class="muted">Internt totalvärde (endast interna rader): ${escapeHtml(formatMoney(computed.totals.internalTotal))}</p>` : ''}
       ${computed.vatMissing.length ? '<p class="notice">Momssats saknas på en eller flera rader. Offerten kan inte skickas förrän momssatserna är valda.</p>' : ''}
+      ${(computed.vatWarnings ?? []).length ? `<div class="notice">${computed.vatWarnings.map((warning) => `<p>${escapeHtml(`${warning.label}: vald momssats ${warning.selectedRate} % avviker från normal ${warning.normalRate} %. Kontrollera klassificeringen.`)}</p>`).join('')}</div>` : ''}
+      ${(computed.capacityWarnings ?? []).length ? `<div class="notice">${computed.capacityWarnings.map((warning) => `<p>${escapeHtml(warning)}</p>`).join('')}</div>` : ''}
+      ${computed.extraGuestPriceWarning ? `<p class="notice">${escapeHtml(computed.extraGuestPriceWarning)}</p>` : ''}
+      ${computed.preliminary ? '<p class="notice">Preliminär beräkning – datum är inte fastställda.</p>' : ''}
     </section>
 
     <section class="panel">

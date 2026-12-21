@@ -787,7 +787,11 @@
       validUntil: formValue(form, 'validUntil'),
       arrival: formValue(form, 'arrival'),
       departure: formValue(form, 'departure'),
+      property: formValue(form, 'property') || 'MAIN_HOUSE',
       guests: Number(formValue(form, 'guests') || 0),
+      extraGuests: Number(formValue(form, 'extraGuests') || 0),
+      extraGuestUnitPrice: Number(formValue(form, 'extraGuestUnitPrice') || 0),
+      extraGuestDiscountPercent: Number(formValue(form, 'extraGuestDiscountPercent') || 0),
       overnightGuests: Number(formValue(form, 'overnightGuests') || 0),
       eventStart: formValue(form, 'eventStart'),
       eventEnd: formValue(form, 'eventEnd'),
@@ -1185,29 +1189,121 @@
     if (row) row.remove();
   });
 
+  function updateQuoteGuestSummary(form) {
+    const guests = Number(formValue(form, 'guests') || 0);
+    const extra = Number(formValue(form, 'extraGuests') || 0);
+    const total = Math.max(0, guests) + Math.max(0, extra);
+    const target = form.querySelector('[data-quote-total-guests]');
+    if (target) {
+      target.textContent = '';
+      const strong = document.createElement('strong');
+      strong.textContent = String(total);
+      target.append(strong, ` (varav ${Math.max(0, extra)} extragäster)`);
+    }
+  }
+
+  function updateQuoteVatWarnings(form) {
+    form.querySelectorAll('[data-standard-vat-row]').forEach((row) => {
+      const id = row.dataset.vatLine;
+      const normalRate = Number(row.dataset.normalRate);
+      const select = row.querySelector('[data-standard-vat-select]');
+      const warning = row.querySelector(`[data-vat-warning="${id}"]`);
+      if (!select || !warning) return;
+      const selected = select.value;
+      const mismatch = selected !== '' && Number(selected) !== normalRate;
+      warning.hidden = !mismatch;
+      warning.textContent = mismatch
+        ? `Avviker från normal momssats för denna tjänst (${normalRate} %). Kontrollera klassificeringen.`
+        : '';
+    });
+  }
+
+  function updateQuoteWarnings(form, data) {
+    const target = form.querySelector('[data-quote-price-preview-result]');
+    if (target && data) {
+      target.textContent = '';
+      const summary = document.createElement('strong');
+      summary.textContent = `Totalt inkl. moms: ${Number(data.totalGross || 0).toLocaleString('sv-SE')} kr`;
+      const details = document.createElement('span');
+      details.textContent = ` Exkl. moms ${Number(data.totalNet || 0).toLocaleString('sv-SE')} kr · Moms ${Number(data.totalVat || 0).toLocaleString('sv-SE')} kr`;
+      target.append(summary, details);
+      if (data.preliminary) {
+        const preliminary = document.createElement('div');
+        preliminary.textContent = 'Preliminär beräkning – datum är inte fastställda.';
+        target.append(preliminary);
+      }
+      if (Array.isArray(data.vatMissing) && data.vatMissing.length) {
+        const warning = document.createElement('div');
+        warning.textContent = 'Momssats saknas på en eller flera rader. Offerten kan inte skickas förrän momssatserna är valda.';
+        target.append(warning);
+      }
+    }
+    const vatWarningBox = form.querySelector('[data-quote-vat-warnings]');
+    if (vatWarningBox) {
+      const warnings = Array.isArray(data?.vatWarnings) ? data.vatWarnings : [];
+      vatWarningBox.textContent = '';
+      vatWarningBox.hidden = warnings.length === 0;
+      warnings.forEach((warning) => {
+        const p = document.createElement('p');
+        p.textContent = `${warning.label}: vald momssats ${warning.selectedRate} % avviker från normal ${warning.normalRate} %. Kontrollera klassificeringen.`;
+        vatWarningBox.append(p);
+      });
+    }
+    const capacityBox = form.querySelector('[data-quote-capacity-warning]');
+    if (capacityBox) {
+      const warnings = Array.isArray(data?.capacityWarnings) ? data.capacityWarnings : [];
+      capacityBox.textContent = warnings.join(' ');
+      capacityBox.hidden = warnings.length === 0;
+    }
+    const extraPriceBox = form.querySelector('[data-quote-extra-price-warning]');
+    if (extraPriceBox) {
+      extraPriceBox.textContent = data?.extraGuestPriceWarning || '';
+      extraPriceBox.hidden = !data?.extraGuestPriceWarning;
+    }
+  }
+
+  async function refreshQuotePreview(form, button) {
+    if (button) button.disabled = true;
+    try {
+      const data = await api('/api/admin/quotes/price-preview', { body: quotePayloadFromForm(form) });
+      updateQuoteWarnings(form, data);
+      return data;
+    } catch (error) {
+      showFormError(form, errorText(error));
+      return null;
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
   document.querySelectorAll('[data-quote-price-preview]').forEach((button) => {
     button.addEventListener('click', async () => {
       const form = button.closest('form');
-      const target = form?.querySelector('[data-quote-price-preview-result]');
-      if (!form || !target) return;
-      button.disabled = true;
-      try {
-        const data = await api('/api/admin/quotes/price-preview', { body: quotePayloadFromForm(form) });
-        target.textContent = '';
-        const summary = document.createElement('strong');
-        summary.textContent = `Totalt inkl. moms: ${Number(data.totalGross || 0).toLocaleString('sv-SE')} kr`;
-        const details = document.createElement('span');
-        details.textContent = ` Exkl. moms ${Number(data.totalNet || 0).toLocaleString('sv-SE')} kr · Moms ${Number(data.totalVat || 0).toLocaleString('sv-SE')} kr`;
-        target.append(summary, details);
-        if (Array.isArray(data.vatMissing) && data.vatMissing.length) {
-          const warning = document.createElement('div');
-          warning.textContent = 'Momssats saknas på en eller flera rader. Offerten kan inte skickas förrän momssatserna är valda.';
-          target.append(warning);
-        }
-      } catch (error) {
-        showFormError(form, errorText(error));
-      } finally {
-        button.disabled = false;
+      if (!form) return;
+      await refreshQuotePreview(form, button);
+    });
+  });
+
+  document.querySelectorAll('form[data-admin-form="quote"]').forEach((form) => {
+    updateQuoteGuestSummary(form);
+    updateQuoteVatWarnings(form);
+    let previewTimer = null;
+    const schedulePreview = () => {
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(() => refreshQuotePreview(form), 350);
+    };
+    form.addEventListener('input', (event) => {
+      const target = event.target;
+      if (target.matches('[data-quote-guests], [data-quote-extra-guests], [data-quote-extra-guest-price], [data-quote-extra-guest-discount], input[name="guests"], input[name="extraGuests"], input[name="extraGuestUnitPrice"], input[name="extraGuestDiscountPercent"]')) {
+        updateQuoteGuestSummary(form);
+        schedulePreview();
+      }
+    });
+    form.addEventListener('change', (event) => {
+      const target = event.target;
+      if (target.matches('select[data-standard-vat-select], input[data-standard-vat-included], input[name="useStandardPricing"], select[name="property"], input[name="slutstad"], input[name="extrahus"], input[name="lakan"], input[name="ved"], input[name="tidigIncheckning"], input[name="senUtcheckning"]')) {
+        updateQuoteVatWarnings(form);
+        schedulePreview();
       }
     });
   });
