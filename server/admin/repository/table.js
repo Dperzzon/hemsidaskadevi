@@ -720,6 +720,35 @@ function createTableAdminRepository(options = {}) {
       const etag = result.etag || (await this.getQuote(quoteNumber))?.etag || '';
       return { quote: { ...quoteData, quoteNumber }, etag };
     },
+    async deleteQuote(quoteNumber, { ifMatch } = {}) {
+      const result = await request({
+        method: 'DELETE',
+        target: rowTarget('quote', quoteNumber),
+        ifMatch: ifMatch ?? '*'
+      });
+      if (result.status === 412 || result.status === 409) throw conflict('ETag-konflikt');
+      if (result.status === 404) throw missing('Offerten hittades inte');
+      if (![200, 204].includes(result.status)) {
+        throw new Error(`Offerten kunde inte raderas (${result.status})`);
+      }
+      return { deleted: true };
+    },
+    async deleteQuoteVersions(quoteNumber) {
+      const rows = await query(
+        `PartitionKey eq 'quoteversion' and quoteNumber eq '${escapeOData(quoteNumber)}'`
+      );
+      for (const row of rows) {
+        const result = await request({
+          method: 'DELETE',
+          target: rowTarget('quoteversion', row.RowKey),
+          ifMatch: '*'
+        });
+        if (![200, 204, 404].includes(result.status)) {
+          throw new Error(`Offertversionen kunde inte raderas (${result.status})`);
+        }
+      }
+      return { deleted: rows.length };
+    },
     async saveQuoteVersion(quoteNumber, version, snapshot) {
       const result = await request({
         method: 'POST',

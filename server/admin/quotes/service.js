@@ -150,11 +150,21 @@ function attachmentBlobName(quoteNumber, version, hash) {
   return `quotes/${quoteNumber}/v${version}-${hash.slice(0, 12)}.pdf.b64`;
 }
 
+function canDeletePermanently(quote) {
+  return quote?.archived !== true &&
+    Number(quote?.lastSentVersion || 0) === 0 &&
+    ['DRAFT', 'READY_TO_SEND'].includes(quote?.status);
+}
+
 function listItemFor(quote, now) {
   const computed = computeQuote(quote);
   const effective = effectiveStatus(quote, now);
   return {
     quoteNumber: quote.quoteNumber,
+    archived: quote.archived === true,
+    archivedAt: quote.archivedAt ?? '',
+    archivedBy: quote.archivedBy ?? '',
+    deletable: canDeletePermanently(quote),
     status: effective,
     statusLabel: statusLabel(effective),
     storedStatus: quote.status,
@@ -194,7 +204,11 @@ async function listQuotes(repository, filters = {}, options = {}) {
   const q = cleanText(filters.q, 200).toLowerCase();
   const status = cleanText(filters.status, 40).toUpperCase() || 'ALL';
   const category = cleanText(filters.category, 40).toUpperCase() || 'ALL';
-  let items = rows.map((quote) => listItemFor(quote, now));
+  const archivedOnly = filters.archived === true || filters.archived === '1' || filters.archived === 'true';
+  const allItems = rows.map((quote) => listItemFor(quote, now));
+  const archivedCount = allItems.filter((item) => item.archived).length;
+  const activeCount = allItems.length - archivedCount;
+  let items = allItems.filter((item) => (archivedOnly ? item.archived : !item.archived));
   if (q) {
     items = items.filter((item) => {
       const haystack = [
@@ -231,10 +245,17 @@ async function listQuotes(repository, filters = {}, options = {}) {
     return String(left).localeCompare(String(right), 'sv') * dir;
   });
   const counts = {};
-  for (const item of rows.map((quote) => listItemFor(quote, now))) {
+  for (const item of allItems.filter((entry) => (archivedOnly ? entry.archived : !entry.archived))) {
     counts[item.status] = (counts[item.status] ?? 0) + 1;
   }
-  return { quotes: items, totalCount: rows.length, counts };
+  return {
+    quotes: items,
+    totalCount: items.length,
+    counts,
+    archivedCount,
+    activeCount,
+    archivedOnly
+  };
 }
 
 async function getQuoteRaw(repository, quoteNumber) {
@@ -520,6 +541,114 @@ async function duplicateQuote(repository, principal, quoteNumber, options = {}) 
     at: timestamp
   });
   return { quote: saved?.quote ?? copy };
+}
+
+async function deleteOrArchiveQuote(repository, principal, quoteNumber, options = {}) {
+  const now = options.now ?? new Date();
+  const actor = actorOf(principal);
+  const raw = await getQuoteRaw(repository, quoteNumber);
+  const quote = raw.quote;
+  const timestamp = now.toISOString();
+  if (quote.archived === true) {
+    return {
+      action: 'ARCHIVED',
+      alreadyArchived: true,
+      quoteNumber,
+      archivedAt: quote.archivedAt ?? '',
+      archivedBy: quote.archivedBy ?? ''
+    };
+  }
+
+  if (canDeletePermanently(quote)) {
+    if (typeof repository.deleteQuote !== 'function') {
+      throw new QuoteError(503, 'QUOTE_DELETE_UNSUPPORTED', 'Permanent borttagning stöds inte av lagringslagret.');
+    }
+    try {
+      await repository.deleteQuote(quoteNumber, { ifMatch: raw.etag });
+    } catch (error) {
+      if (error?.status === 412 || error?.code === 'CONFLICT') {
+        throw new QuoteError(409, 'QUOTE_CONFLICT', 'Offerten har ändrats av någon annan. Ladda om sidan och försök igen.');
+      }
+      if (error?.status === 404) {
+        throw new QuoteError(404, 'QUOTE_NOT_FOUND', `Offerten ${quoteNumber} hittades inte.`);
+      }
+      throw error;
+    }
+    if (typeof repository.deleteQuoteVersions === 'function') {
+      try {
+        await repository.deleteQuoteVersions(quoteNumber);
+      } catch {
+        // Eventuella kvarlämnade utkastversioner städas av livscykelhanteringen.
+      }
+    }
+    const computed = computeQuote(quote);
+    await safeAppendHistory(repository, {
+      idempotencyKey: `history-${quoteNumber}-deleted`,
+      reference: quoteNumber,
+      action: 'QUOTE_DELETED',
+      fromStatus: quote.status,
+      toStatus: 'DELETED',
+      changes: JSON.stringify({
+        quoteNumber,
+        status: quote.status,
+        customer: maskEmail(quote.customer?.email ?? ''),
+        total: computed.totals.totalGross,
+        lastSentVersion: Number(quote.lastSentVersion || 0)
+      }),
+      reason: 'Utkast raderat permanent av Owner.',
+      actorId: actor.id,
+      actorName: actor.name,
+      correlationId: `quote-${quoteNumber}-deleted`,
+      at: timestamp
+    });
+    return { action: 'DELETED', quoteNumber };
+  }
+
+  const updated = {
+    ...quote,
+    archived: true,
+    archivedAt: timestamp,
+    archivedBy: actor.name,
+    updatedAt: timestamp,
+    updatedBy: actor.name
+  };
+  let saved;
+  try {
+    saved = await repository.updateQuote(quoteNumber, updated, { ifMatch: raw.etag });
+  } catch (error) {
+    if (error?.status === 412 || error?.code === 'CONFLICT') {
+      throw new QuoteError(409, 'QUOTE_CONFLICT', 'Offerten har ändrats av någon annan. Ladda om sidan och försök igen.');
+    }
+    throw error;
+  }
+  const computed = computeQuote(quote);
+  await safeAppendHistory(repository, {
+    idempotencyKey: `history-${quoteNumber}-archived`,
+    reference: quoteNumber,
+    action: 'QUOTE_ARCHIVED',
+    fromStatus: quote.status,
+    toStatus: quote.status,
+    changes: JSON.stringify({
+      archived: true,
+      archivedAt: timestamp,
+      archivedBy: actor.name,
+      status: quote.status,
+      lastSentVersion: Number(quote.lastSentVersion || 0),
+      total: computed.totals.totalGross
+    }),
+    reason: 'Offert arkiverad istället för raderad. Historik och underlag bevaras.',
+    actorId: actor.id,
+    actorName: actor.name,
+    correlationId: `quote-${quoteNumber}-archived`,
+    at: timestamp
+  });
+  return {
+    action: 'ARCHIVED',
+    quoteNumber,
+    archivedAt: timestamp,
+    archivedBy: actor.name,
+    quote: saved?.quote ?? updated
+  };
 }
 
 async function quoteAvailability(repository, quote, options = {}) {
@@ -1141,6 +1270,8 @@ module.exports = {
   updateQuote,
   changeQuoteStatus,
   duplicateQuote,
+  deleteOrArchiveQuote,
+  canDeletePermanently,
   quoteAvailability,
   sendQuote,
   getQuoteEmailPreview,

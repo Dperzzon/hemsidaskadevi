@@ -62,8 +62,8 @@ function vatOptions(selected, allowEmpty = true) {
 
 function renderQuotesList(options) {
   const {
-    quotes, filters, counts, totalCount, principal, demo, csrfToken, writesEnabled,
-    standaloneQuotesEnabled, bookingQuotes = []
+    quotes, filters, counts, totalCount, archivedCount = 0, activeCount = 0, archivedOnly = false,
+    principal, demo, csrfToken, writesEnabled, standaloneQuotesEnabled, bookingQuotes = []
   } = options;
   const isOwner = principal.roles?.includes('Owner');
   const statusOptions = [
@@ -93,20 +93,20 @@ function renderQuotesList(options) {
           <td data-label="Kund">${escapeHtml(quote.customerName || '—')}${quote.customerCompany ? `<span class="cell-sub">${escapeHtml(quote.customerCompany)}</span>` : ''}<span class="cell-sub">${escapeHtml(quote.customerEmailMasked)}</span></td>
           <td data-label="Datum">${quote.arrival ? `${escapeHtml(quote.arrivalText)} – ${escapeHtml(quote.departureText)}` : 'Ej bestämt'}</td>
           <td data-label="Belopp">${escapeHtml(formatMoney(quote.total))}</td>
-          <td data-label="Status">${statusBadge(quote.status)}</td>
+          <td data-label="Status">${statusBadge(quote.status)}${quote.archived ? `<span class="cell-sub">Arkiverad ${escapeHtml((quote.archivedAt || '').slice(0, 16).replace('T', ' '))}${quote.archivedBy ? ` av ${escapeHtml(quote.archivedBy)}` : ''}</span>` : ''}</td>
           <td data-label="Skapad av">${escapeHtml(quote.createdBy || '—')}</td>
           <td data-label="Skickad">${quote.sentAt ? escapeHtml(quote.sentAt.slice(0, 16).replace('T', ' ')) : '—'}</td>
           <td data-label="Giltig till">${escapeHtml(quote.validUntilText || '—')}</td>
           <td data-label="Senast ändrad">${escapeHtml((quote.updatedAt || '').slice(0, 16).replace('T', ' ') || '—')}</td>
           <td data-label="Bokning">${quote.linkedBookingReference ? `<a class="text-link" href="/admin/bookings/${encodeURIComponent(quote.linkedBookingReference)}">${escapeHtml(quote.linkedBookingReference)}</a>` : '—'}</td>
-          <td class="cell-actions"><a class="text-link" href="/admin/quotes/${encodeURIComponent(quote.quoteNumber)}">Öppna</a></td>
+          <td class="cell-actions"><a class="text-link" href="/admin/quotes/${encodeURIComponent(quote.quoteNumber)}">Öppna</a>${isOwner && !quote.archived ? ` <form class="inline-form" data-admin-form="quote-delete" data-quote-number="${escapeHtml(quote.quoteNumber)}"><button class="btn btn-ghost btn-small" type="submit">Ta bort offert</button></form>` : ''}</td>
         </tr>`).join('')}</tbody>
     </table></div>`
     : emptyState('Inga offerter matchar', 'Prova att rensa filtren eller skapa en ny offert.');
 
   const countChips = QUOTE_STATUSES
     .filter((item) => counts[item.code])
-    .map((item) => `<a class="badge badge-neutral" href="/admin/quotes?status=${encodeURIComponent(item.code)}">${escapeHtml(item.label)}: ${counts[item.code]}</a>`)
+    .map((item) => `<a class="badge badge-neutral" href="/admin/quotes?status=${encodeURIComponent(item.code)}${archivedOnly ? '&amp;archived=1' : ''}">${escapeHtml(item.label)}: ${counts[item.code]}</a>`)
     .join(' ');
 
   const bookingRows = bookingQuotes.length
@@ -125,7 +125,7 @@ function renderQuotesList(options) {
     : '<p class="muted">Inga bokningar hittades.</p>';
 
   const content = `
-    ${pageHeader('Offerter', `${totalCount} offerter i portalen`,
+    ${pageHeader(archivedOnly ? 'Arkiverade offerter' : 'Offerter', `${totalCount} ${archivedOnly ? 'arkiverade' : 'aktiva'} offerter`,
       isOwner
         ? `<a class="btn btn-primary" href="/admin/quotes/new">+ Skapa ny offert</a>`
         : '')}
@@ -133,8 +133,13 @@ function renderQuotesList(options) {
       <strong>En offert är endast ett erbjudande.</strong> Att skapa eller skicka en offert skapar ingen bokning,
       blockerar inga datum, ändrar inte Airbnb och skapar ingen betalning.
     </div>
+    <div class="badge-row quote-count-chips">
+      <a class="badge ${archivedOnly ? 'badge-neutral' : 'badge-confirmed'}" href="/admin/quotes">Aktiva (${activeCount})</a>
+      <a class="badge ${archivedOnly ? 'badge-confirmed' : 'badge-neutral'}" href="/admin/quotes?archived=1">Arkiverade (${archivedCount})</a>
+    </div>
     <section class="panel filter-panel">
       <form class="filter-form" method="get" action="/admin/quotes" role="search">
+        ${archivedOnly ? '<input type="hidden" name="archived" value="1">' : ''}
         <label class="field field-search">
           <span>Sök</span>
           <input type="search" name="q" value="${escapeHtml(filters.q || '')}" placeholder="Kund, offertnummer, datum eller bokning" autocomplete="off">
@@ -154,11 +159,11 @@ function renderQuotesList(options) {
       <p class="muted">Offertnummer, status och totalbelopp hämtas från den sparade offerten.</p>
     </div>
     ${rows}
-    <section class="panel">
+    ${archivedOnly ? '' : `<section class="panel">
       <div class="panel-heading"><div><p class="eyebrow">Befintliga underlag</p><h2>Offerter från bokningar</h2></div></div>
       <p class="muted">Befintliga bokningsunderlag visas här utan att deras funktion förändras. Offert-PDF:en genereras från bokningens sparade prissnapshot.</p>
       ${bookingRows}
-    </section>
+    </section>`}
   `;
   return layout({ title: 'Offerter', active: '/admin/quotes', principal, demo, csrfToken, writesEnabled, standaloneQuotesEnabled, content });
 }
@@ -449,6 +454,7 @@ function renderQuoteDetail(options) {
       (isOwner ? ` <a class="btn btn-primary" href="/admin/quotes/${encodeURIComponent(q.quoteNumber)}/edit">Redigera</a>` : ''))}
     ${availabilityBanner(availability)}
     ${computed.legacyExtraGuestRule ? '<div class="notice-banner"><strong>Gammal extragästmodell.</strong> Detta utkast är skapat med en tidigare extragästregel och behöver granskas manuellt. Sparade avtalade priser har inte räknats om automatiskt.</div>' : ''}
+    ${q.archived ? `<div class="notice-banner"><strong>Offerten är arkiverad.</strong> Arkiverad ${escapeHtml((q.archivedAt || '').slice(0, 16).replace('T', ' '))}${q.archivedBy ? ` av ${escapeHtml(q.archivedBy)}` : ''}. Den visas inte i standardlistan men historik och underlag bevaras.</div>` : ''}
     <div class="panel panel-actions">
       <div class="panel-heading">
         <div><p class="eyebrow">Status</p><h2>${escapeHtml(statusLabel(effectiveStatus))}</h2></div>
@@ -461,6 +467,7 @@ function renderQuoteDetail(options) {
         <a class="btn btn-secondary btn-small" href="${pdfTarget}">Ladda ned PDF</a>
         ${isOwner && !alreadySent ? `<a class="btn btn-primary btn-small" href="/admin/quotes/${encodeURIComponent(q.quoteNumber)}/send">Skicka offert</a>` : ''}
         ${isOwner ? `<form class="inline-form" data-admin-form="quote-duplicate" data-quote-number="${escapeHtml(q.quoteNumber)}"><button class="btn btn-secondary btn-small" type="submit">Duplicera</button></form>` : ''}
+        ${isOwner && !q.archived ? `<form class="inline-form" data-admin-form="quote-delete" data-quote-number="${escapeHtml(q.quoteNumber)}"><button class="btn btn-ghost btn-small" type="submit">Ta bort offert</button></form>` : ''}
         ${isOwner ? convert : ''}
       </div>
       ${alreadySent ? '<p class="price-note">Offerten är redan skickad i denna version. Redigera offerten för att skapa en ny version.</p>' : ''}

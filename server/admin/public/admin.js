@@ -1075,6 +1075,17 @@
           window.location.href = `/admin/quotes/${encodeURIComponent(data.quoteNumber)}`;
           return;
         }
+        if (type === 'quote-delete') {
+          const quoteNumber = form.dataset.quoteNumber || '';
+          const confirmed = window.confirm(`Ta bort offert ${quoteNumber}? Utkast raderas permanent. Skickade offerter arkiveras och kan visas under Arkiverade. Kopplade bokningar, betalningar och kalender påverkas inte.`);
+          if (!confirmed) {
+            setBusy(form, false);
+            return;
+          }
+          const data = await api(`/api/admin/quotes/${encodeURIComponent(quoteNumber)}/delete`, { body: {} });
+          window.location.href = data.action === 'ARCHIVED' ? '/admin/quotes?archived=1' : '/admin/quotes';
+          return;
+        }
         if (type === 'manual-booking') {
           const modeElement = form.querySelector('input[name="mode"]:checked');
           const mode = modeElement ? modeElement.value : 'booking';

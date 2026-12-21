@@ -89,6 +89,7 @@ const {
   updateQuote,
   changeQuoteStatus,
   duplicateQuote,
+  deleteOrArchiveQuote,
   sendQuote,
   getQuoteEmailPreview,
   buildQuotePdf,
@@ -1034,6 +1035,21 @@ async function handleApi(req, res, url, context) {
     return;
   }
 
+  const quoteDeleteMatch = /^\/api\/admin\/quotes\/([^/]+)\/delete$/.exec(pathname);
+  if (quoteDeleteMatch && req.method === 'POST') {
+    if (!guardWrite(req, res, context)) return;
+    const parsed = await readBodyOrError(req, res, true);
+    if (!parsed) return;
+    const result = await deleteOrArchiveQuote(
+      repository,
+      principal,
+      decodeURIComponent(quoteDeleteMatch[1]),
+      { ...serviceOptions(context), now }
+    );
+    sendJson(req, res, 200, result);
+    return;
+  }
+
   const quotePdfMatch = /^\/api\/admin\/quotes\/([^/]+)\/pdf$/.exec(pathname);
   if (quotePdfMatch && (req.method === 'GET' || req.method === 'HEAD')) {
     const quoteNumber = decodeURIComponent(quotePdfMatch[1]);
@@ -1409,7 +1425,8 @@ function createAdminRequestListener(options = {}) {
           status: url.searchParams.get('status') ?? 'ALL',
           category: url.searchParams.get('category') ?? 'ALL',
           sort: url.searchParams.get('sort') ?? 'updated',
-          dir: url.searchParams.get('dir') ?? 'desc'
+          dir: url.searchParams.get('dir') ?? 'desc',
+          archived: url.searchParams.get('archived') === '1' ? '1' : ''
         };
         const result = await listQuotes(repository, filters, { now });
         let bookingQuotes = [];
@@ -1439,6 +1456,9 @@ function createAdminRequestListener(options = {}) {
           filters,
           counts: result.counts,
           totalCount: result.totalCount,
+          archivedCount: result.archivedCount,
+          activeCount: result.activeCount,
+          archivedOnly: result.archivedOnly,
           bookingQuotes,
           principal, demo, csrfToken, writesEnabled, standaloneQuotesEnabled
         }));

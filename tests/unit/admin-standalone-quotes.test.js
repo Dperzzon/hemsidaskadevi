@@ -1128,3 +1128,134 @@ test('Blob-lagret skriver privat Base64-text med managed identity och rätt meta
   assert.equal(read.base64, 'cmF3');
   assert.equal(calls[1].init.headers.Accept, 'text/plain');
 });
+
+test('Owner kan radera utkast permanent med bekräftelse, behörighet och historik', async () => {
+  const { listener, repository } = quoteServer();
+  const server = await listen(listener);
+  try {
+    const port = server.address().port;
+    const csrf = await ownerSession(port);
+    const created = await request(port, '/api/admin/quotes', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: manualQuoteBody()
+    });
+    const number = created.json.quoteNumber;
+    const detailPage = await request(port, `/admin/quotes/${number}`);
+    assert.match(detailPage.body, /data-admin-form="quote-delete"/);
+    assert.match(detailPage.body, /Ta bort offert/);
+    const listPage = await request(port, '/admin/quotes');
+    assert.match(listPage.body, /data-admin-form="quote-delete"/);
+
+    const noCsrf = await request(port, `/api/admin/quotes/${number}/delete`, {
+      method: 'POST',
+      body: {}
+    });
+    assert.equal(noCsrf.status, 403);
+
+    const deleted = await request(port, `/api/admin/quotes/${number}/delete`, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: {}
+    });
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.json.action, 'DELETED');
+    const gone = await request(port, `/api/admin/quotes/${number}`);
+    assert.equal(gone.status, 404);
+    assert.equal((await repository.listQuotes()).some((quote) => quote.quoteNumber === number), false);
+    const history = await repository.listHistory(number);
+    const entry = history.find((item) => item.action === 'QUOTE_DELETED');
+    assert.ok(entry);
+    assert.equal(entry.actorName, 'Anna Skadevi (demo)');
+    assert.ok(entry.at);
+    const afterList = await request(port, '/admin/quotes');
+    assert.doesNotMatch(afterList.body, new RegExp(number));
+  } finally {
+    close(server);
+  }
+});
+
+test('Skickad offert arkiveras istället för att raderas och döljs från standardlistan', async () => {
+  const attachments = createDemoAttachmentStore();
+  const { listener, repository } = quoteServer({ attachments });
+  const server = await listen(listener);
+  try {
+    const port = server.address().port;
+    const csrf = await ownerSession(port);
+    const bookingsBefore = (await repository.listBookings()).length;
+    const calendarBefore = (await repository.listCalendar('2026-01-01', '2028-01-01')).length;
+    const created = await request(port, '/api/admin/quotes', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: manualQuoteBody()
+    });
+    const number = created.json.quoteNumber;
+    const sent = await request(port, `/api/admin/quotes/${number}/send`, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: {}
+    });
+    assert.equal(sent.status, 200);
+
+    const deleted = await request(port, `/api/admin/quotes/${number}/delete`, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrf },
+      body: {}
+    });
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.json.action, 'ARCHIVED');
+    assert.equal(deleted.json.archivedBy, 'Anna Skadevi (demo)');
+    const stored = (await repository.getQuote(number)).quote;
+    assert.equal(stored.archived, true);
+    assert.equal(stored.archivedBy, 'Anna Skadevi (demo)');
+    assert.ok(stored.archivedAt);
+    assert.equal(stored.status, 'SENT');
+    assert.equal((await repository.listQuoteVersions(number)).length, 1);
+    assert.equal((await repository.listOutbox(number)).length, 1);
+
+    const activeList = await request(port, '/admin/quotes');
+    assert.doesNotMatch(activeList.body, new RegExp(number));
+    assert.match(activeList.body, /Arkiverade \(1\)/);
+    const archivedList = await request(port, '/admin/quotes?archived=1');
+    assert.match(archivedList.body, new RegExp(number));
+    assert.match(archivedList.body, /Arkiverad/);
+    const detail = await request(port, `/admin/quotes/${number}`);
+    assert.match(detail.body, /Offerten är arkiverad/);
+    assert.equal((await repository.listHistory(number)).some((item) => item.action === 'QUOTE_ARCHIVED' && item.actorName === 'Anna Skadevi (demo)'), true);
+
+    assert.equal((await repository.listBookings()).length, bookingsBefore);
+    assert.equal((await repository.listCalendar('2026-01-01', '2028-01-01')).length, calendarBefore);
+  } finally {
+    close(server);
+  }
+});
+
+test('Staff kan inte ta bort eller arkivera offerter', async () => {
+  const { listener } = quoteServer({ auth: createAuth({ trustEasyAuth: true }), demo: false });
+  const server = await listen(listener);
+  try {
+    const port = server.address().port;
+    const ownerHeaders = { 'x-ms-client-principal': principalHeader('Owner') };
+    const session = await request(port, '/api/admin/session', { headers: ownerHeaders });
+    const csrf = session.json.csrfToken;
+    const created = await request(port, '/api/admin/quotes', {
+      method: 'POST',
+      headers: { ...ownerHeaders, 'X-CSRF-Token': csrf },
+      body: manualQuoteBody()
+    });
+    const number = created.json.quoteNumber;
+    const staffHeaders = { 'x-ms-client-principal': principalHeader('Staff', 'Test Staff') };
+    const page = await request(port, `/admin/quotes/${number}`, { headers: staffHeaders });
+    assert.equal(page.status, 200);
+    assert.doesNotMatch(page.body, /data-admin-form="quote-delete"/);
+    const attempt = await request(port, `/api/admin/quotes/${number}/delete`, {
+      method: 'POST',
+      headers: { ...staffHeaders, 'X-CSRF-Token': csrf },
+      body: {}
+    });
+    assert.equal(attempt.status, 403);
+    assert.equal((await request(port, `/api/admin/quotes/${number}`, { headers: ownerHeaders })).status, 200);
+  } finally {
+    close(server);
+  }
+});

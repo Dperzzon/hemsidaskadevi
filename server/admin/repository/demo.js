@@ -339,6 +339,31 @@ function createDemoRepository(options = {}) {
       quotes.set(quoteNumber, stored);
       return { quote: clone(stored), etag: quoteEtag(stored) };
     },
+    async deleteQuote(quoteNumber, { ifMatch } = {}) {
+      const current = quotes.get(quoteNumber);
+      if (!current) {
+        const cause = new Error('Offerten hittades inte');
+        cause.status = 404;
+        throw cause;
+      }
+      if (ifMatch && ifMatch !== quoteEtag(current)) {
+        const cause = new Error('ETag-konflikt');
+        cause.status = 412;
+        throw cause;
+      }
+      quotes.delete(quoteNumber);
+      return { deleted: true };
+    },
+    async deleteQuoteVersions(quoteNumber) {
+      let deleted = 0;
+      for (const key of [...quoteVersions.keys()]) {
+        if (key.startsWith(`${quoteNumber}-v`)) {
+          quoteVersions.delete(key);
+          deleted += 1;
+        }
+      }
+      return { deleted };
+    },
     async saveQuoteVersion(quoteNumber, version, snapshot) {
       const key = `${quoteNumber}-v${version}`;
       if (quoteVersions.has(key)) return { duplicate: true };
